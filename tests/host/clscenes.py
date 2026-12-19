@@ -24,7 +24,8 @@ MAP = "gen_rooms"
 FRAMES = 250  # host frames (10 ms each) of a scene: 2.5 seconds of game time
 ENTER = 10  # a server frame by which the client is in the game (it enters at frame 3)
 FIRST = 3  # the first entity number a scene uses (1 is the client, 2 the map's door)
-EF_ROTATE, EF_COLOR_SHELL, EF_ANIM01, EF_ANIM23, EF_ANIM_ALL, EF_ANIM_ALLFAST = 1, 0x100, 0x400, 0x800, 0x1000, 0x2000
+EF_ROTATE, EF_COLOR_SHELL, EF_POWERSCREEN = 1, 0x100, 0x200
+EF_ANIM01, EF_ANIM23, EF_ANIM_ALL, EF_ANIM_ALLFAST = 0x400, 0x800, 0x1000, 0x2000
 RF_MINLIGHT, RF_FULLBRIGHT, RF_TRANSLUCENT, RF_GLOW = 1, 8, 32, 512
 RF_SHELL_RED, RF_SHELL_GREEN, RF_SHELL_BLUE = 1024, 2048, 4096
 RF2_FLAMESHOOTER, RF2_FLAMETHROWER, RF2_PASSLIGHT = 1, 2048, 32768
@@ -1641,6 +1642,76 @@ def frame_events_demo_rewind() -> Scene:
         events_line(40, 40, 109, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 2, drawn=109),
         "host_demo playing 1 speed 0 messages 1",
         events_line(1, 1, 31, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 3, drawn=31),
+    ]
+    return s
+
+
+def scene_entries_lines(*, chase: bool) -> list[str]:
+    """What host_frameevents scene finds in the last scene of an interval (see the scene). The count is the number of
+    entries KP_SceneEntity gives, none beyond it; the first observer's SceneAssembling began with no entry and the
+    second's with the first's. The entries by kind: the player's own body (three parts, a server entity) only with the
+    chase camera, which has no view weapon; the client's own are a beam and the casings. The server entities' parts in
+    list order; the playernum and the player's entries; what the first observer did (4 entries hidden and marked, 1 part
+    changed, 1 model swapped, 4 info sizes giving what they promise); what the second saw of that, and its own entry;
+    what the renderer got: every entry that was not hidden, and none that was."""
+    player = 3 if chase else 0
+    server = 11 + player
+    local = 7 if chase else 6
+    count = server + (0 if chase else 1) + local + 1  # (and the module entry the first observer adds early)
+    return [
+        f"host_frameevents list count {count} walked {count} past_end 0 early a 0 b 1",
+        (
+            f"host_frameevents kinds server {server} viewweapon {0 if chase else 1} local {local} "
+            f"(beams 1 casings {local - 1}) module 1 stray 0"
+        ),
+        f"host_frameevents server{' 1:0,1,2' if chase else ''} 2:W 3:W 4:W,0,1,2 5:W,S 6:W 7:W,A",
+        f"host_frameevents viewweapon parts{'' if chase else ' 0'} playernum 1 own entries {player}",
+        "host_frameevents edits hidden 4 marked 4 tinted 1 swapped 1 sizes 4",
+        f"host_frameevents second count {count + 3} hidden 4 of_a 4 of_b 1 of_none 0 half 1 swapped 1 anim 0",
+        f"host_frameevents rendered {count} expected {count} missing 0 hidden_drawn 0 extra 0 half 1",
+    ]
+
+
+@scene
+def frame_events_scene_entries() -> Scene:
+    """The scene's entries as modules use them (host_frameevents scene): the first observer lists and changes them, the
+    second reads what the first did, and the renderer's list is what is left. Server entities: one hidden and replaced,
+    one of three model parts with one part changed, one with a colour shell (hidden), one drawn with another model, one
+    with an attached model (hidden); the view weapon, a laser beam and the casings are the client's. The player's body
+    is not in the list in first person; with the chase camera it is."""
+    s = new(frame_events_scene_entries, frames=400)
+    s.home_files[BOX_FRAMES] = "event frame 0.5 eject\nevent frame 2.5 eject\n"
+    s.home_files[BOX_EJECT] = EJECT_FILE
+    s.cl(20, "set cl_casingseed 7")
+    for part in ("head", "legs", "body"):
+        s.home_files[f"players/male_thug/{part}.mdx"] = "x"  # (the null renderer takes any file as the model)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.sv(0, "set", 4, "part", 0, TWOBOX, 0)
+    s.sv(0, "set", 4, "part", 1, BOX, 0)
+    s.sv(0, "set", 4, "part", 2, CUBE, 0)
+    s.sv(0, "spawn", 5, BALL, 230, 128, 0)
+    s.sv(0, "set", 5, "effects", EF_COLOR_SHELL)
+    s.sv(0, "set", 5, "renderfx", RF_SHELL_GREEN)
+    s.sv(0, "spawn", 6, BOX, 180, 200, 0)
+    s.sv(0, "spawn", 7, CUBE, 130, 200, 0)
+    s.sv(0, "set", 7, "effects", EF_POWERSCREEN)
+    s.sv(ENTER, "ps", "gun", BOX)
+    s.sv(ENTER, "ps", "part", 0, BOX)
+    for k in range(30):
+        s.sv(ENTER + 2 + k, "ps", "gunframe", k % 4)
+        te(s, ENTER + 2 + k, "BFG_LASER", 30, 60, 100, 220, 60, 100)
+    s.sv(ENTER + 15, "ps", "pm_flags", PMF_CHASECAM)
+    s.cl(150, "host_frameevents scene")
+    s.cl(200, "host_frameevents")
+    s.cl(300, "host_frameevents")
+    s.never.append("host_frameevents error")  # (a registrant's check that failed)
+    s.prints += [
+        events_line(50, 50, 50, KPF_ACTIVE | 16, 1, drawn=50),
+        *scene_entries_lines(chase=False),
+        events_line(100, 100, 100, KPF_ACTIVE | 16, 1, drawn=100),
+        *scene_entries_lines(chase=True),
     ]
     return s
 

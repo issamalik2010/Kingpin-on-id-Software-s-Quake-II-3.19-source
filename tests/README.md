@@ -501,7 +501,10 @@ frame events (`client/kpframe.h`) that count the events (SceneAssembling, SceneA
 only the second observer has) and check their order, `off` removes the first, and with no argument it prints what they saw
 since the last print (the scenes `frame_events`, `frame_events_demo`, `frame_events_demo_rewind`, `frame_events_hud`
 and `casings_pause` use it; `draw` instead of `on` has each observer also draw a fill in HudDrawing, as `frame_events_hud` does,
-once without and once with `cl_stereo`); no scene registers them otherwise, and the command is not in the game itself.
+once without and once with `cl_stereo`; `scene` instead has them read and change the scene's entries, as
+`frame_events_scene_entries` does: it lists the entries and their sources, hides and changes some, adds some, and compares
+the renderer's list with what the registrants left); no scene registers them otherwise, and the command is not in the game
+itself.
 
 Adding a scene: a function in `host/clscenes.py` with the `@scene` decorator, whose docstring says what it sends, then
 bless it on `linux-gcc` and on `linux-clang` (each adds its own `raw` line). A scene changes the hash file whenever it
