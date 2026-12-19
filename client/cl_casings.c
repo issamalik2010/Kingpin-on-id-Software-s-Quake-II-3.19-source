@@ -686,5 +686,6 @@ void CL_CasingsInit (void)
 	cl_casinghandoff = Cvar_Get ("cl_casinghandoff", "250", CVAR_ARCHIVE);	// ms from the weapon's projection to the world's; 0 = in the world's projection from the start
 	Cmd_AddCommand ("cl_casingeject", CL_CasingEject_f);
 	Cmd_AddCommand ("cl_casinglist", CL_CasingList_f);
-	KP_FrameEventsAdd (&cas_events, NULL);
+	if (!KP_FrameEventsAddUpstream (&cas_events, NULL))
+		Com_Printf ("casings: off (the frame events refused them)\n");
 }

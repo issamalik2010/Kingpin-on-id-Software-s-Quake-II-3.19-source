@@ -174,6 +174,80 @@ static void test_full (void)
 		KP_FrameEventsRemove (h[i]);
 }
 
+static int Add_Upstream (int i)
+{
+	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembling = Letter, .SceneAssembled = Letter, .HudDrawing = Letter,
+		.FrameDrawn = Letter };
+
+	return KP_FrameEventsAddUpstream (&e, &letters[i]);
+}
+
+// upstream's registrants come first, whatever the order of registration; handles are unique across both
+static void test_upstream_first (void)
+{
+	kpframeevent_t	ev;
+	int		h[4], i;
+	kpframe_t	f;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	h[0] = Add_Letter (0);		// a, b modules; c, d upstream, registered after
+	h[1] = Add_Letter (1);
+	h[2] = Add_Upstream (2);
+	h[3] = Add_Upstream (3);
+	for (i = 0; i < 4; i++)
+		TEST_CHECK (h[i] > 0);
+	for (i = 1; i < 4; i++)
+		TEST_CHECK (h[i] != h[i - 1] && h[i] > h[i - 1]);
+	for (ev = 0; ev < KP_NUMFRAMEEVENTS; ev++)
+	{
+		Fire_Clear (ev, &f);
+		TEST_CHECK (!strcmp (ev_log, ev == KP_HUDDRAWING_AFTERSTATUS ? "" : "cdab"));
+		TEST_CHECK (KP_FrameEventsHas (ev) == (ev != KP_HUDDRAWING_AFTERSTATUS));
+	}
+	KP_FrameEventsRemove (h[2]);
+	Fire_Clear (KP_SCENEASSEMBLED, &f);
+	TEST_CHECK (!strcmp (ev_log, "dab"));
+	KP_FrameEventsRemove (h[1]);
+	Fire_Clear (KP_SCENEASSEMBLED, &f);
+	TEST_CHECK (!strcmp (ev_log, "da"));
+	Remove_All (h, 4);
+	TEST_CHECK (!KP_FrameEventsHas (KP_SCENEASSEMBLED));
+}
+
+// the two tables are full apart: modules cannot take upstream's places, nor upstream the modules'
+static void test_upstream_capacity (void)
+{
+	int		hm[16], hu[4], n, i;
+	kpframe_t	f;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	for (i = 0; i < 16; i++)
+		hm[i] = Add_Letter (i);
+	TEST_CHECK (Add_Letter (0) == 0);		// the modules' table is full
+	for (n = 0; n < 8; n++)
+	{
+		int		h = Add_Upstream (16 + n);
+
+		if (!h)
+			break;
+		hu[n] = h;
+	}
+	TEST_CHECK (n == 4);					// upstream's own still accepted, four of them
+	TEST_CHECK (Count_Lines ("one more is not added") == 2);
+	TEST_CHECK (Add_Upstream (0) == 0);		// upstream's table is full
+	TEST_CHECK (Add_Letter (0) == 0);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "qrstabcdefghijklmnop"));
+	KP_FrameEventsRemove (hu[1]);			// a removal frees a place in upstream's table only
+	TEST_CHECK (Add_Letter (0) == 0);
+	hu[1] = Add_Upstream (25);
+	TEST_CHECK (hu[1] > 0);
+	Remove_All (hm, 16);
+	Remove_All (hu, 4);
+}
+
 static int	adder_handle;
 
 static void Add_C (void *user, const kpframe_t *frame)
@@ -499,6 +573,8 @@ TEST_LIST = {
 	{ "null_members", test_null_members },
 	{ "values_passed", test_values_passed },
 	{ "full", test_full },
+	{ "upstream_first", test_upstream_first },
+	{ "upstream_capacity", test_upstream_capacity },
 	{ "add_during_event", test_add_during_event },
 	{ "remove_during_event", test_remove_during_event },
 	{ "handles_not_reused", test_handles_not_reused },

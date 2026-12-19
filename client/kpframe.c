@@ -16,7 +16,8 @@ See the GNU General Public License for more details.
 #include "../qcommon/qcommon.h"
 #include "kpframe.h"
 
-#define MAX_REGISTRANTS		16
+#define MAX_REGISTRANTS		16	// modules'
+#define MAX_UPSTREAM		4	// upstream's own, apart from the modules' so that a full table of modules cannot refuse them
 
 // the end of a member in the struct, as REFEX_END in ref_ex.h: a registration of at least this size has the member
 #define CALL_END(m)		(offsetof (kpframeevents_t, m) + sizeof (((kpframeevents_t *)0)->m))
@@ -28,28 +29,36 @@ typedef struct
 	void	*user;
 } registrant_t;
 
-static registrant_t	regs[MAX_REGISTRANTS];
-static int			num_regs;
-static int			last_handle;	// handles are never reused
+// a table of registrants; upstream's own are called first at each event, then the modules'
+typedef struct
+{
+	registrant_t	*reg;
+	int				max;
+	int				num;
+} regtable_t;
+
+static registrant_t	upstream_regs[MAX_UPSTREAM], module_regs[MAX_REGISTRANTS];
+static regtable_t	tables[2] = { { upstream_regs, MAX_UPSTREAM }, { module_regs, MAX_REGISTRANTS } };
+static int			last_handle;	// handles are never reused, in either table
 static int			running;		// the event being called + 1, 0 when none
 
 // drops the removed entries, keeping the order
-static void Compact (void)
+static void Compact (regtable_t *t)
 {
 	int		i, n;
 
-	for (i = n = 0; i < num_regs; i++)
+	for (i = n = 0; i < t->num; i++)
 	{
-		if (regs[i].handle)
-			regs[n++] = regs[i];
+		if (t->reg[i].handle)
+			t->reg[n++] = t->reg[i];
 	}
-	num_regs = n;
+	t->num = n;
 }
 
 // the member's value when the registration's size reaches it, else NULL
 #define CALL_OF(events, m)	((events)->size >= (int)CALL_END (m) ? (events)->m : NULL)
 
-int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
+static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 {
 	registrant_t	*r;
 	void	(*hud) (void *, const kpframe_t *);
@@ -70,13 +79,13 @@ int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
 	}
 	// an event in progress counts on the indexes staying put
 	if (!running)
-		Compact ();
-	if (num_regs == MAX_REGISTRANTS)
+		Compact (t);
+	if (t->num == t->max)
 	{
-		Com_Printf ("frame events: the table holds %i registrants, one more is not added\n", MAX_REGISTRANTS);
+		Com_Printf ("frame events: the table holds %i registrants, one more is not added\n", t->max);
 		return 0;
 	}
-	r = &regs[num_regs++];
+	r = &t->reg[t->num++];
 	r->call[KP_SCENEASSEMBLING] = CALL_OF (events, SceneAssembling);
 	r->call[KP_SCENEASSEMBLED] = CALL_OF (events, SceneAssembled);
 	r->call[KP_HUDDRAWING_BEFORESTATUS] = side == KP_HUD_BEFORESTATUS ? hud : NULL;
@@ -87,45 +96,68 @@ int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
 	return r->handle;
 }
 
+int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
+{
+	return Add (&tables[1], events, user);
+}
+
+int KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user)
+{
+	return Add (&tables[0], events, user);
+}
+
 void KP_FrameEventsRemove (int handle)
 {
-	int		i;
+	int		i, t;
 
 	if (handle <= 0)
 		return;
-	for (i = 0; i < num_regs; i++)
+	for (t = 0; t < 2; t++)
 	{
-		if (regs[i].handle == handle)
+		for (i = 0; i < tables[t].num; i++)
 		{
-			regs[i].handle = 0;
-			return;
+			if (tables[t].reg[i].handle == handle)
+			{
+				tables[t].reg[i].handle = 0;
+				return;
+			}
 		}
 	}
 }
 
 void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame)
 {
-	int		i, n, outer;
+	int		i, t, n[2], outer;
 
-	n = num_regs;		// a registrant added meanwhile is first called at the next event
+	// a registrant added meanwhile is first called at the next event
+	n[0] = tables[0].num;
+	n[1] = tables[1].num;
 	outer = running;	// an event fired from inside a registrant returns to the one that called it
 	running = event + 1;
-	for (i = 0; i < n; i++)
+	for (t = 0; t < 2; t++)
 	{
-		if (regs[i].handle && regs[i].call[event])
-			regs[i].call[event] (regs[i].user, frame);
+		const registrant_t	*reg = tables[t].reg;
+
+		for (i = 0; i < n[t]; i++)
+		{
+			if (reg[i].handle && reg[i].call[event])
+				reg[i].call[event] (reg[i].user, frame);
+		}
 	}
 	running = outer;
 }
 
 int KP_FrameEventsHas (kpframeevent_t event)
 {
-	int		i;
+	int		i, t;
 
-	for (i = 0; i < num_regs; i++)
+	for (t = 0; t < 2; t++)
 	{
-		if (regs[i].handle && regs[i].call[event])
-			return 1;
+		for (i = 0; i < tables[t].num; i++)
+		{
+			if (tables[t].reg[i].handle && tables[t].reg[i].call[event])
+				return 1;
+		}
 	}
 	return 0;
 }

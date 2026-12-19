@@ -24,8 +24,9 @@ See the GNU General Public License for more details.
  *                    draws in two dimensions through the renderer's table, before the client's status display (status
  *                    bar, layout, inventory), which then draws over it, or after it, as its hudside says;
  *   FrameDrawn       once per client frame: the frame is drawn and the sound is not yet mixed. It comes also when no
- *                    game is shown (in a menu, in a loading plaque, in the console, with no game, while paused) and
- *                    once for a stereo frame, not once for each eye.
+ *                    game is shown (in a menu, in a loading plaque, in the console, with no game, while paused), in
+ *                    a frame whose drawing was skipped (the screen is disabled), and once for a stereo frame, not once
+ *                    for each eye.
  * A scene is built while a game is drawn and not paused (a paused game shows its last scene again; a video change
  * forces one rebuild). A view is drawn while a game is on the screen, paused or not, the console over it included;
  * not under a loading plaque over black, a cinematic or the main menu (which also covers a game the menu paused), and
@@ -39,13 +40,16 @@ See the GNU General Public License for more details.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels.
  *
- * Registration: KP_FrameEventsAdd, from a module's start-up call or upstream's own initialisation, with the struct
+ * Registration: KP_FrameEventsAdd, from one of its start-up list calls (Startup)
+ * or upstream's own initialisation (KP_FrameEventsAddUpstream), with the struct
  * begun by KPFRAMEEVENTS_INIT. The table keeps a copy. A member that does not lie within size reads as NULL (hudside
  * as KP_HUD_BEFORESTATUS), and a NULL call is not made. Refused, with one line printed and 0 returned: a size below
  * the end of SceneAssembling or above sizeof (kpframeevents_t), a HudDrawing whose hudside is not a KP_HUD_* value,
  * and any registration while the table is full.
- * Order: within each event, the order of registration; the two sides of HudDrawing are two events, the one before the
- * status display first. A registrant cannot stop the frame or the registrants after it.
+ * Order: upstream's own registrants (the view-weapon casings) are called first at each event, so a module's
+ * SceneAssembled sees the casings in the scene; then the modules' registrants, in the order they registered. The two
+ * sides of HudDrawing are two events, the one before the status display first. A registrant cannot stop the frame or
+ * the registrants after it.
  * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their
  * state is in place.
  * Threads: the main thread only.
@@ -62,11 +66,12 @@ See the GNU General Public License for more details.
  * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. Upstream is to remove a module's remaining
  * registrants at its Shutdown call once the start-up list calls modules; until then a module removes its own there.
  * Registrants stay across a renderer restart and a map change.
- * Cost when unused: one test of the count for each event; FrameDrawn and a side of HudDrawing with no registrant set
+ * Cost when unused: one test of the table for each event; FrameDrawn and a side of HudDrawing with no registrant set
  * up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
- * Provisional: these declarations can change with a changelog entry and no transition period.
+ * Provisional: these declarations can change with an entry in the change section of DOWNSTREAM.md and no transition
+ * period.
  */
 #ifndef KPFRAME_H
 #define KPFRAME_H
@@ -118,13 +123,17 @@ typedef struct
 } kpframeevents_t;
 
 // begins a kpframeevents_t: { KPFRAMEEVENTS_INIT, .SceneAssembled = F }
-#define KPFRAMEEVENTS_INIT	.size = sizeof (kpframeevents_t)
+#define KPFRAMEEVENTS_INIT	.size = (int)sizeof (kpframeevents_t)
 
 int		KP_FrameEventsAdd (const kpframeevents_t *events, void *user);	// a handle above 0; 0 when refused (a line is printed)
 void	KP_FrameEventsRemove (int handle);	// not called again; a handle that is not registered is ignored
 
 struct entity_s;
 int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and SceneAssembled only: a copy goes into the scene's list, its anim and drawn cleared; 1 added, 0 refused (outside those events, or the list is full)
+
+// the client's side: upstream's own registrants (up to 4, apart from the modules' 16, so a full table of modules cannot
+// refuse them); the same as KP_FrameEventsAdd, and called before the modules' at each event
+int		KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user);
 
 // the client's side: the moments that fire the events (cl_view.c, cl_scrn.c); not for modules. HudDrawing is two
 // events, one for each side of the status display.

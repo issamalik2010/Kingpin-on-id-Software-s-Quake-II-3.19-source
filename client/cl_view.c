@@ -141,6 +141,8 @@ void V_SceneAssembling (void)
 {
 	kpframe_t	f;
 
+	if (!KP_FrameEventsHas (KP_SCENEASSEMBLING))
+		return;
 	V_SceneValues (&f);
 	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f);
 }
@@ -150,6 +152,8 @@ static void V_SceneAssembled (void)
 	kpframe_t	f;
 	int			i;
 
+	if (!KP_FrameEventsHas (KP_SCENEASSEMBLED))
+		return;
 	V_SceneValues (&f);
 	V_ViewValues (&f);
 	for (i = 0; i < r_numentities; i++)
