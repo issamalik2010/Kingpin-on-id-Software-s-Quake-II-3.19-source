@@ -17,9 +17,9 @@ See the GNU General Public License for more details.
  *
  * A module registers to be called at four moments of the client's frame:
  *   SceneAssembling  once per scene built: the scene is cleared and the clock fitted to the snapshots; the client has
- *                    added none of its entities, particles and lights yet;
+ *                    added none of its entities, particles and lights yet, so that the module adds its own;
  *   SceneAssembled   once per scene built: the client's entities are in the scene and the view is known; the list is
- *                    not yet counted, sorted and rendered;
+ *                    not yet counted, sorted and rendered, so that the module inspects, changes or adds entries;
  *   HudDrawing       once per view drawn: the view is drawn, the console and the menus are not yet; the registrant
  *                    draws in two dimensions through the renderer's table, before the client's status display (status
  *                    bar, layout, inventory), which then draws over it, or after it, as its hudside says;
@@ -27,6 +27,9 @@ See the GNU General Public License for more details.
  *                    game is shown (in a menu, in a loading plaque, in the console, with no game, while paused), in
  *                    a frame whose drawing was skipped (the screen is disabled), and once for a stereo frame, not once
  *                    for each eye.
+ * A frame event is a notification: the registrant cannot stop the frame or the other registrants. SceneAssembling and
+ * SceneAssembled come once for each scene built, so none while a game is paused and two in a stereo frame; HudDrawing
+ * comes each time the view is drawn, a paused game included.
  * A scene is built while a game is drawn and not paused (a paused game shows its last scene again; a video change
  * forces one rebuild). A view is drawn while a game is on the screen, paused or not, the console over it included;
  * not under a loading plaque over black, a cinematic or the main menu (which also covers a game the menu paused), and
@@ -50,11 +53,16 @@ See the GNU General Public License for more details.
  * SceneAssembled sees the casings in the scene; then the modules' registrants, in the order they registered. The two
  * sides of HudDrawing are two events, the one before the status display first. A registrant cannot stop the frame or
  * the registrants after it.
+ * What upstream keeps for itself while the events are in use: its own registrants, called first; the client's own
+ * entities, particles and lights, added between SceneAssembling and SceneAssembled; the scene list's limit
+ * (MAX_ENTITIES entities, KP_SceneAddEntity refuses one more) and its sort, count and render after SceneAssembled; the
+ * client's status display (status bar, layout, inventory), drawn between the two sides of HudDrawing; and the net icon,
+ * the centre print and the crosshair name, drawn after the second side.
  * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their
  * state is in place.
  * Threads: the main thread only.
- * Errors: a registrant never ends by Com_Error, its own or one raised by an upstream function it calls; it prints its
- * problem once and leaves its feature off.
+ * Errors: a registrant never ends by Com_Error (the error routine's jump), its own or one raised by an upstream
+ * function it calls; it prints its problem once and leaves its feature off.
  * Arguments: user is the registrant's, handed back unchanged. frame is the caller's and valid for the call only. In
  * FrameDrawn it has the frame-wide fields (framecount to frame_exact_ms); eye, lerpfrac, gravity and the view and HUD
  * fields are zero.
