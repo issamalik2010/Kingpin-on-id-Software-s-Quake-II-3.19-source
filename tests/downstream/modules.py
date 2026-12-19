@@ -20,10 +20,12 @@ must make no call and know none of their commands).
       Linux: a dedicated server (tests/host/dedicated.py's console) whose default.cfg runs a module's command; then a
       game-folder change, the command again and quit. Start-up, the command from the config file, game folder,
       shutdown in reverse order; with the example's identity, its name and version suffix on the start-up line.
-  modules.py engine --kingpin EXE --renderer DLL --sdl DLL --game DIR --out DIR [--modules a,b]
+  modules.py engine --kingpin EXE --renderer DLL --sdl DLL --game DIR --out DIR [--gl-driver DLL] [--modules a,b]
       Windows: the engine with the null renderer (tests/host/play.py's engine runs): the renderer's first load, the
-      command, vid_restart, a game-folder change and quit, read from qconsole.log (start-up comes before the log
-      file is open, and is the dedicated test's).
+      command, vid_restart, a map registered (a demo of one map, demo()), a game-folder change and quit, read from
+      qconsole.log (start-up comes before the log file is open, and is the dedicated test's). With --gl-driver, the
+      renderer is the real one on that OpenGL library (Mesa's llvmpipe): its parts' calls come in too, and with them
+      the order between the two programs' calls (KP-RFC 0001 section 8.2).
   modules.py renderer --kpreplay EXE --renderer DLL --scenes DIR --game DIR --out DIR [--gl-driver DLL] [--modules a,b]
       Windows: the renderer played through the recorded video restart (the replay scene state_vid_restart): the
       renderer parts' start-up and MapRegistering (the scene registers a map), shutdown in reverse order, and both
@@ -34,6 +36,7 @@ Every engine process runs with noudp 1 and ip 127.0.0.1."""
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -50,6 +53,8 @@ RESTART_SCENE = "state_vid_restart"
 GREETING = "example_greeting"  # the example module's console variable
 DEFAULTS = ("example_default.cfg", f"set {GREETING} 7\n")  # its defaults file and what it sets
 PLAYER = 9  # what the player's config.cfg sets, which wins over the defaults file
+DEMO = "kpdm.dm2"  # a demo that only registers a map (demo())
+DEMO_MAP = "maps/gen_rooms.bsp"  # a map of the replay tests' content
 # the calls each module leaves out (a member may be NULL)
 LEFT_OUT = {"example_second": {"renderer", "mapregistering", "r_assetsources", "r_mapregistering"}}
 
@@ -76,6 +81,31 @@ def each(modules: list[str], call: str, *, reverse: bool = False) -> list[str]:
     """call in every module that has it, in list order or reversed"""
     order = list(reversed(modules)) if reverse else modules
     return [f"{m} {call}" for m in order if call not in LEFT_OUT.get(m, set())]
+
+
+def demo() -> bytes:
+    """a demo that registers a map and nothing else: the server data, the map's configstring and the old precache
+    command, on which the client registers the map (CL_Precache_f); then empty messages, so that the demo ends (and
+    nextserver runs) only after the client has read the first. A demo's server needs no game library."""
+    from play import SVC_CONFIGSTRING, SVC_NOP, SVC_SERVERDATA, SVC_STUFFTEXT  # noqa: PLC0415
+
+    protocol, cs_models = 32, 32  # qcommon/qcommon.h PROTOCOL_VERSION, game/q_shared.h CS_MODELS
+    msg = b"".join(
+        (
+            bytes((SVC_SERVERDATA,)),
+            struct.pack("<iiB", protocol, 1, 1),  # protocol, server count, attract loop
+            b"\0",  # the game folder: the base one
+            struct.pack("<h", 0),  # the player number
+            b"kpdm\0",  # the level's name
+            bytes((SVC_CONFIGSTRING,)),
+            struct.pack("<h", cs_models + 1),
+            DEMO_MAP.encode() + b"\0",
+            bytes((SVC_STUFFTEXT,)),
+            b"precache\n\0",
+        )
+    )
+    messages = [msg] + [bytes((SVC_NOP,))] * 10  # a second of the demo's time: 100 frames of the engine's fixedtime
+    return b"".join(struct.pack("<i", len(m)) + m for m in messages) + struct.pack("<i", -1)
 
 
 def compare(what: str, got: list[str], want: list[str], log: Path) -> int:
@@ -146,10 +176,23 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
     from play import run_engine  # noqa: PLC0415
 
     out = Path(a.out)
-    cfg = f"{COMMAND}\n{GREETING}\nvid_restart\nwait\nwait\ngame kpdm_other\nwait\nquit\n"
+    gl = bool(a.gl_driver)  # the real renderer on Mesa, with the renderer parts, or the null renderer, without them
+    if gl:
+        from run import LLVMPIPE  # noqa: PLC0415  (the replay suite's runner)
+
+        os.environ.update({**LLVMPIPE, **os.environ})  # the engine inherits this process's environment
+        os.environ["PATH"] = str(Path(a.gl_driver).resolve().parent) + os.pathsep + os.environ.get("PATH", "")
+    # the demo registers a map; at its end (nextserver) the server stops, the game folder changes and the engine quits
+    cfg = f'{COMMAND}\n{GREETING}\nvid_restart\nwait\nwait\ndemomap {DEMO}\nset nextserver "exec kpdm.cfg"\n'
     defaults = out / DEFAULTS[0]  # no config.cfg: the defaults file's value holds
     defaults.write_text(DEFAULTS[1])
-    code = run_engine(a, cfg, out, files=((defaults, f"main/{DEFAULTS[0]}"),), settings=("ip 127.0.0.1",))
+    (out / DEMO).write_bytes(demo())
+    (out / "kpdm.cfg").write_text("killserver\ngame kpdm_other\nwait\nquit\n")
+    files = ((defaults, f"main/{DEFAULTS[0]}"), (out / DEMO, f"main/demos/{DEMO}"), (out / "kpdm.cfg", "main/kpdm.cfg"))
+    settings = ("ip 127.0.0.1",)
+    if gl:
+        settings += (f"gl_driver {Path(a.gl_driver).resolve().as_posix()}", "vid_fullscreen 0", "gl_mode 3")
+    code = run_engine(a, cfg, out, files=files, settings=settings)
     log = out / "console.log"
     lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
     if code != 0:
@@ -161,15 +204,27 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
     if modules and greeting(lines) != "7":
         print(f"modules engine: FAIL: {GREETING} is {greeting(lines)!r}, not the defaults file's 7 (see {log})")
         return 1
+
+    def ref(call: str, *, reverse: bool = False) -> list[str]:
+        return each(modules, call, reverse=reverse) if gl else []
+
+    loaded = [*ref("r_startup"), *each(modules, "renderer")]
     hello = ["example hello"] if modules else []
     want = [
-        *each(modules, "renderer"),
+        *loaded,
         *hello,
-        *each(modules, "renderer"),
+        *ref("r_shutdown", reverse=True),
+        *loaded,
+        # KP-RFC 0001 section 8.2: the engine parts register a map before the renderer parts, and the renderer parts
+        # hear of a game-folder change before the engine parts
+        *each(modules, "mapregistering"),
+        *ref("r_mapregistering"),
+        *ref("r_assetsources"),
         *each(modules, "gamefolder"),
         *each(modules, "shutdown", reverse=True),
+        *ref("r_shutdown", reverse=True),
     ]
-    return compare("engine", calls(lines), want, log)
+    return compare("engine" + (" (ref_gl)" if gl else ""), calls(lines), want, log)
 
 
 def renderer(a: argparse.Namespace, modules: list[str]) -> int:

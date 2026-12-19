@@ -26,12 +26,13 @@ that no call is made and the example's command is unknown. A build with other mo
 |---|---|---|
 | `downstream.check.*` | every build | each refusal of `cmake/downstream.cmake` by its message, and the example folders read |
 | `downstream.dedicated` | Linux | a dedicated server: `Startup` in list order, the module's command from `default.cfg`, `GameFolderChanged`, the command again, `Shutdown` in reverse order; the example's name and version suffix on the start-up line; the player's `config.cfg` wins over the module's defaults file |
-| `downstream.engine` | Windows | the engine with the host's null renderer: `RendererLoaded` after the renderer's first load and after `vid_restart` (the second module leaves that call out), the command, the defaults file's value with no `config.cfg`, `GameFolderChanged`, `Shutdown`; read from `qconsole.log`, which opens after start-up |
+| `downstream.engine` | Windows | the engine with the host's null renderer: `RendererLoaded` after the renderer's first load and after `vid_restart` (the second module leaves that call out), the command, the defaults file's value with no `config.cfg`, `MapRegistering` when a demo of one map (written by `modules.py`, on the replay tests' content) registers that map, `GameFolderChanged`, `Shutdown`; read from `qconsole.log`, which opens after start-up |
+| `downstream.engine_gl` | Windows, `KP_MESA_DIR` | the same run with the real renderer on Mesa: the renderer parts' calls among the engine parts', and the two orders of KP-RFC 0001 section 8.2: the engine parts' `MapRegistering` before the renderer parts', the renderer parts' `AssetSourcesChanged` (from the images freed at the game-folder change) before the engine parts' `GameFolderChanged` |
 | `downstream.renderer` | Windows, `KP_MESA_DIR` | the renderer played through the replay scene `state_vid_restart`: the renderer parts' `Startup`, `MapRegistering` (the scene registers a map), `Shutdown` in reverse order, and both again |
 
-The renderer parts are not run on Linux: `kpreplay` is Windows only. Not recorded yet: the engine part's
-`MapRegistering` and the renderer part's `AssetSourcesChanged`, and so the order between the two programs' calls
-(KP-RFC 0001 section 8.2), which need the engine with the real renderer loading a map and changing the game folder.
+The renderer parts and the client's calls are not run on Linux: `kpreplay` is Windows only, and the Linux test is a
+dedicated server. Without `KP_MESA_DIR` the renderer parts' `AssetSourcesChanged` and the order between the two
+programs' calls are not recorded.
 
 Only the `downstream` tests are meant for a build with modules. The others expect upstream's program: the client
 scenes and the null renderer, for example, read the release drawn on the console without a version suffix.

@@ -66,6 +66,13 @@ add_test(NAME downstream.engine
 set_tests_properties(downstream.engine PROPERTIES FIXTURES_REQUIRED replay_data LABELS "downstream;host;generated"
 	TIMEOUT 300)
 if(KP_MESA_DIR)
+	# the engine with the real renderer on Mesa, for the order between the engine's calls and the renderer's
+	add_test(NAME downstream.engine_gl
+		COMMAND ${_run} engine --kingpin $<TARGET_FILE:kingpin> --renderer $<TARGET_FILE:ref_gl>
+			--sdl "$<TARGET_FILE_DIR:kingpin>/${KP_SDL_NAME}.dll" --gl-driver "${KP_MESA_DIR}/opengl32.dll"
+			--game "${_replay}/game" --out "${_out}/engine_gl" --modules "${_modules}")
+	set_tests_properties(downstream.engine_gl PROPERTIES FIXTURES_REQUIRED replay_data
+		LABELS "downstream;host;replay;generated" TIMEOUT 300)
 	add_test(NAME downstream.renderer
 		COMMAND ${_run} renderer --kpreplay $<TARGET_FILE:kpreplay> --renderer $<TARGET_FILE:ref_gl>
 			--scenes "${_replay}/scenes" --game "${_replay}/game" --gl-driver "${KP_MESA_DIR}/opengl32.dll"
