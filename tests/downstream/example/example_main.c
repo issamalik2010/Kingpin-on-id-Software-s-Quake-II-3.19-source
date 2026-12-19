@@ -35,21 +35,14 @@ static void EXAMPLE_FrameDrawn (void *user, const kpframe_t *frame)
 {
 }
 
-// reads the scene's entries and changes none: the server entities in it, counted
-static int	EXAMPLE_ServerEntities;
-
+// a link check: the three calls that read and hide the scene's entries compile and link for a module
 static void EXAMPLE_SceneAssembled (void *user, const kpframe_t *frame)
 {
-	int		i, n = KP_SceneEntityCount ();
+	kpsceneentity_t	info = { KPSCENEENTITY_INIT };
+	int		i;
 
-	EXAMPLE_ServerEntities = 0;
-	for (i = 0; i < n; i++)
-	{
-		kpsceneentity_t	info = { KPSCENEENTITY_INIT };
-
-		if (KP_SceneEntity (i, &info) && info.kind == KP_SCENE_SERVER && !info.hidden)
-			EXAMPLE_ServerEntities++;
-	}
+	for (i = 0; i < KP_SceneEntityCount (); i++)
+		KP_SceneEntity (i, &info);
 	KP_SceneEntityHide (-1);	// no such entry: ignored
 }
 

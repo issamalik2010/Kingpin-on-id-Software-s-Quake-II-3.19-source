@@ -37,7 +37,7 @@ Each point, once offered, is listed here with its public header, whose comment i
 
 | Extension point | Header | Macro | What it is for |
 |---|---|---|---|
-| Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to the scene, to draw in two dimensions, to do its own work once a frame. |
+| Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to, read, change and hide the scene's entries, to draw in two dimensions, to do its own work once a frame. |
 
 ### Agreed, not yet offered
 
