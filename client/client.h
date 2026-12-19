@@ -608,8 +608,8 @@ void CL_AddCasings (void);				// after the fovs are known, last in the entity li
 //
 // cl_main
 //
-// Source-stable (DOWNSTREAM.md): a module reads re and calls a slot only within re.size and when not NULL (every slot is
-// NULL with no renderer loaded); it never writes to it or keeps a slot across a renderer load.
+// Source-stable (DOWNSTREAM.md): a module reads re and calls a slot only within re.size and when not NULL (every
+// slot is NULL with no renderer loaded); it never writes to it or keeps a slot across a renderer load.
 extern	refexport_t	re;		// interface to refresh .dll
 
 void CL_Init (void);
