@@ -37,6 +37,10 @@ upstream's line `frame events: 1 registrations of module N removed` in `last-run
 line (the second module's first), and that a build without modules prints none. The line is printed only for a module that left a
 registration.
 
+The first module's frame event also has a SceneAssembled call that counts the scene's server entities with
+`KP_SceneEntityCount` and `KP_SceneEntity` (reading the entry's info) and calls `KP_SceneEntityHide` with no entry, which does
+nothing: the build shows that the three compile and link for a module, and no test reads the result.
+
 The renderer parts and the client's calls are not run on Linux: `kpreplay` is Windows only, and the Linux test is a
 dedicated server. Without `KP_MESA_DIR` the renderer parts' `AssetSourcesChanged` and the order between the two
 programs' calls are not recorded.

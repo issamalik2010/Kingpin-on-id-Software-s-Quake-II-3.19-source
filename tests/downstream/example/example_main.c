@@ -16,7 +16,8 @@ See the GNU General Public License for more details.
  * example_main.c: the engine part of the example module. Each call prints a "downstream:" line, which the tests read
  * for the order of the calls. At start-up it registers two console variables and a command; the second variable
  * announces the module to servers in the userinfo. It also registers a frame event and does not remove it at Shutdown,
- * where upstream removes it.
+ * where upstream removes it; the event's SceneAssembled reads the scene's entries, so that the build shows the calls
+ * compile and link for a module.
  */
 #include "qcommon/qcommon.h"
 #include "qcommon/kpmodule.h"
@@ -34,7 +35,26 @@ static void EXAMPLE_FrameDrawn (void *user, const kpframe_t *frame)
 {
 }
 
-static const kpframeevents_t	EXAMPLE_FrameEvents = { KPFRAMEEVENTS_INIT, .FrameDrawn = EXAMPLE_FrameDrawn };
+// reads the scene's entries and changes none: the server entities in it, counted
+static int	EXAMPLE_ServerEntities;
+
+static void EXAMPLE_SceneAssembled (void *user, const kpframe_t *frame)
+{
+	int		i, n = KP_SceneEntityCount ();
+
+	EXAMPLE_ServerEntities = 0;
+	for (i = 0; i < n; i++)
+	{
+		kpsceneentity_t	info = { KPSCENEENTITY_INIT };
+
+		if (KP_SceneEntity (i, &info) && info.kind == KP_SCENE_SERVER && !info.hidden)
+			EXAMPLE_ServerEntities++;
+	}
+	KP_SceneEntityHide (-1);	// no such entry: ignored
+}
+
+static const kpframeevents_t	EXAMPLE_FrameEvents = { KPFRAMEEVENTS_INIT, .SceneAssembled = EXAMPLE_SceneAssembled,
+	.FrameDrawn = EXAMPLE_FrameDrawn };
 #endif
 
 static void EXAMPLE_Startup (void)
