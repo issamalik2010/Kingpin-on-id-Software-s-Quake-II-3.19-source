@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 //
 // these are the key numbers that should be passed to Key_Event
+// Source-stable (DOWNSTREAM.md): every K_ name with the value it has here; a printable key is its lower-case ASCII code
 //
 #define	K_TAB			9
 #define	K_ENTER			13

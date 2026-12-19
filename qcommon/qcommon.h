@@ -455,6 +455,8 @@ then searches for a command or variable that matches the first token.
 
 */
 
+// Source-stable (DOWNSTREAM.md): xcommand_t, Cmd_AddCommand and Cmd_RemoveCommand. The name is not copied and must stay
+// valid until the command is removed; a name in use is refused with a warning; a module removes only its own commands.
 typedef void (*xcommand_t) (void);
 
 void	Cmd_Init (void);
@@ -474,6 +476,7 @@ char 	*Cmd_CompleteCommand (char *partial);
 // attempts to match a partial command for automatic command line completion
 // returns NULL if nothing fits
 
+// Source-stable (DOWNSTREAM.md): Cmd_Argc, Cmd_Argv and Cmd_Args, read only, valid until the command returns.
 int		Cmd_Argc (void);
 char	*Cmd_Argv (int arg);
 char	*Cmd_Args (void);
@@ -518,6 +521,8 @@ interface from being ambiguous.
 
 extern	cvar_t	*cvar_vars;
 
+// Source-stable (DOWNSTREAM.md), with CVAR_ARCHIVE, CVAR_USERINFO, CVAR_SERVERINFO and CVAR_NOSET (not CVAR_LATCH):
+// an existing variable keeps its value and gains the flags; NULL for a refused info name or value.
 cvar_t *Cvar_Get (char *var_name, char *value, int flags);
 cvar_t *Cvar_FindVar (char *var_name);	// source-stable (DOWNSTREAM.md): the variable of that name, NULL when none
 // creates the variable if it doesn't exist, or returns the existing one
@@ -838,6 +843,8 @@ MISC
 
 void		Com_BeginRedirect (int target, char *buffer, int buffersize, void (*flush));
 void		Com_EndRedirect (void);
+// Source-stable (DOWNSTREAM.md): prints text once, cut at 4095 characters; its level, colour and destination are not
+// promised. It may be a macro (KPLOG_AREA, below): a module neither takes its address nor defines KPLOG_AREA.
 void 		Com_Printf (char *fmt, ...) KP_PRINTF (1, 2);
 void 		Com_DPrintf (char *fmt, ...) KP_PRINTF (1, 2);
 void		Com_PrintfEx (int area, int level, int flags, char *fmt, ...) KP_PRINTF (4, 5);	// a print with its log area and level (kplog.h)
