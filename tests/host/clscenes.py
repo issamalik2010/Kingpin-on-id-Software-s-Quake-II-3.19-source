@@ -1612,6 +1612,40 @@ def frame_events_demo() -> Scene:
 
 
 @scene
+def frame_events_demo_rewind() -> Scene:
+    """A demo rewound while the view is paused: the recording made in the session is played with the observers on (with
+    developer set, which keeps the screen on through the demo's start), the view is paused, and a notch of the wheel
+    goes back a second. The rewind makes the view again: the new epoch has one scene, before its HudDrawing, as the
+    frame events' contract has it, and the observers' check of that has not failed."""
+    s = new(frame_events_demo_rewind, frames=700)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(ENTER, "glide", 3, 0, 8, 0, 0, 0, 0, 40)
+    s.cl(30, "set cl_demowait 1")
+    s.cl(31, "set developer 1")
+    s.cl(60, "record rw")
+    s.cl(190, "stop")
+    s.cl(200, "demomap rw.dm2")
+    s.cl(201, "host_frameevents on")
+    s.cl(260, "host_frameevents")
+    s.cl(300, "set paused 1")
+    s.cl(330, "host_key mwheel_d")  # half speed
+    s.cl(340, "host_key mwheel_d")  # stopped
+    s.cl(369, "host_frameevents")
+    s.cl(370, "host_key mwheel_d")  # back one second
+    s.cl(375, "host_demo")
+    s.cl(400, "host_frameevents")
+    # the interval of the demo's start (the flags have the demo's bit), the paused interval to the rewind, the demo
+    # stopped at its first message, and the interval after the rewind: epoch 3, one scene, the HUD drawn in every frame
+    s.prints += [
+        events_line(48, 48, 48, KPF_ACTIVE | KPF_DEMO, 2, drawn=50),
+        events_line(40, 40, 109, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 2, drawn=109),
+        "host_demo playing 1 speed 0 messages 1",
+        events_line(1, 1, 31, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 3, drawn=31),
+    ]
+    return s
+
+
+@scene
 def frame_events_hud() -> Scene:
     """The client's HudDrawing event: the two observers of host_frameevents each draw a fill in it, B's before the
     status display (which has a picture at the same place) and A's after it, though A is registered first. It is called
