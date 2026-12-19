@@ -21,9 +21,6 @@ See the GNU General Public License for more details.
 #define MAX_REGISTRANTS		16	// modules'
 #define MAX_UPSTREAM		4	// upstream's own, apart from the modules' so that a full table of modules cannot refuse them
 
-// the end of a member in the struct, as REFEX_END in ref_ex.h: a registration of at least this size has the member
-#define CALL_END(m)		(offsetof (kpframeevents_t, m) + sizeof (((kpframeevents_t *)0)->m))
-
 typedef struct
 {
 	int		handle;			// 0: removed
@@ -76,7 +73,7 @@ static void Compact (regtable_t *t)
 }
 
 // the member's value when the registration's size reaches it, else NULL
-#define CALL_OF(events, m)	((events)->size >= (int)CALL_END (m) ? (events)->m : NULL)
+#define CALL_OF(events, m)	((events)->size >= (int)KP_MEMBER_END (kpframeevents_t, m) ? (events)->m : NULL)
 
 // a module's Shutdown has ended: its registrants are removed (KP_ModulesAddDetach)
 static void RemoveModule (int module)
@@ -106,14 +103,14 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 		Com_Printf ("frame events: a registration of no events is refused\n");
 		return 0;
 	}
-	if (events->size < (int)CALL_END (SceneAssembling) || events->size > (int)sizeof (*events))
+	if (events->size < (int)KP_MEMBER_END (kpframeevents_t, SceneAssembling) || events->size > (int)sizeof (*events))
 	{
 		Com_Printf ("frame events: a registration of size %i is refused (%i to %i)\n", events->size,
-			(int)CALL_END (SceneAssembling), (int)sizeof (*events));
+			(int)KP_MEMBER_END (kpframeevents_t, SceneAssembling), (int)sizeof (*events));
 		return 0;
 	}
 	hud = CALL_OF (events, HudDrawing);
-	side = events->size >= (int)CALL_END (hudside) ? events->hudside : KP_HUD_BEFORESTATUS;
+	side = events->size >= (int)KP_MEMBER_END (kpframeevents_t, hudside) ? events->hudside : KP_HUD_BEFORESTATUS;
 	if (hud && side != KP_HUD_BEFORESTATUS && side != KP_HUD_AFTERSTATUS)
 	{
 		Com_Printf ("frame events: hudside %i is refused (0 before the status display, 1 after it)\n", side);
@@ -218,6 +215,11 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*af
 int KP_FrameEventsHas (kpframeevent_t event)
 {
 	return tables[0].live[event] + tables[1].live[event] > 0;
+}
+
+int KP_FrameEventsModulesInScene (void)
+{
+	return tables[1].live[KP_SCENEASSEMBLING] + tables[1].live[KP_SCENEASSEMBLED] > 0;
 }
 
 int KP_FrameEventsCalling (int *upstream)

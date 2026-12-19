@@ -1792,7 +1792,7 @@ static player_state_t *CL_OldPlayerState (qboolean *teleported)
 }
 
 /* a model of an animated entity: the entity's request, if the model's own table agrees (CL_AnimPartHandle), else the plain frames */
-#define CL_ADD_ANIM_ENT(part)	do { 	ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; 	V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, part); } while (0)
+#define CL_ADD_ANIM_ENT(part)	do { ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, part); } while (0)
 
 /*
 ===============

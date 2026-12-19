@@ -395,6 +395,30 @@ static void Note_Scene (void *user, const kpframe_t *frame)
 	in_scene_seen[*(int *)user] = KP_FrameEventsInScene ();
 }
 
+// whether a module has a scene call: not upstream's own, not a call of the other events, not one that is removed
+static void test_modules_in_scene (void)
+{
+	kpframeevents_t	hud = { KPFRAMEEVENTS_INIT, .HudDrawing = Note_Scene };
+	kpframeevents_t	scene = { KPFRAMEEVENTS_INIT, .SceneAssembled = Note_Scene };
+	kpframeevents_t	early = { KPFRAMEEVENTS_INIT, .SceneAssembling = Note_Scene };
+	int		user = 0, h;
+
+	Fake_Reset ();
+	TEST_CHECK (!KP_FrameEventsModulesInScene ());
+	TEST_CHECK (KP_FrameEventsAddUpstream (&scene, &user) > 0);
+	TEST_CHECK (!KP_FrameEventsModulesInScene ());
+	h = KP_FrameEventsAdd (&hud, &user);
+	TEST_CHECK (!KP_FrameEventsModulesInScene ());
+	KP_FrameEventsRemove (h);
+	h = KP_FrameEventsAdd (&scene, &user);
+	TEST_CHECK (KP_FrameEventsModulesInScene ());
+	KP_FrameEventsRemove (h);
+	TEST_CHECK (!KP_FrameEventsModulesInScene ());
+	h = KP_FrameEventsAdd (&early, &user);
+	TEST_CHECK (KP_FrameEventsModulesInScene ());
+	KP_FrameEventsRemove (h);
+}
+
 static void test_in_scene (void)
 {
 	kpframe_t	f;
@@ -793,6 +817,7 @@ TEST_LIST = {
 	{ "add_during_event", test_add_during_event },
 	{ "remove_during_event", test_remove_during_event },
 	{ "handles_not_reused", test_handles_not_reused },
+	{ "modules_in_scene", test_modules_in_scene },
 	{ "in_scene", test_in_scene },
 	{ "nested_event", test_nested_event },
 	{ "calling", test_calling },

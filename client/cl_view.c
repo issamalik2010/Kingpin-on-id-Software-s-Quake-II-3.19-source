@@ -53,13 +53,15 @@ dlight_t	r_dlights[MAX_DLIGHTS];
 int			r_numentities;
 entity_t	r_entities[MAX_ENTITIES];
 
-// where each entry of r_entities came from, in the same order
+// where each entry of r_entities came from, in the same order (the members of kpsceneentity_t that describe an entry;
+// its size and hidden mark do not belong in the record)
 typedef struct
 {
 	int		number, kind, part, owner;
-	int		hidden;				// KP_SceneEntityHide has marked it
 } sceneentrysource_t;
 static sceneentrysource_t	r_entity_sources[MAX_ENTITIES];
+static qboolean	r_recording;	// this scene records the sources: a module has a call in SceneAssembling or SceneAssembled
+static byte	r_entity_hidden[MAX_ENTITIES];	// KP_SceneEntityHide's marks, valid while r_numhidden is above 0
 static int	r_numhidden;		// the entries marked hidden in the scene being built
 
 int			r_numparticles;
@@ -91,6 +93,7 @@ void V_ClearScene (void)
 	r_numdlights = 0;
 	r_numentities = 0;
 	r_numhidden = 0;
+	r_recording = KP_FrameEventsModulesInScene ();
 	r_numparticles = 0;
 	r_numlightpaints = 0;
 	r_numweatherparticles = 0;
@@ -103,22 +106,23 @@ V_AddEntity
 
 =====================
 */
-static void V_RecordSource (int number, int kind, int part, int owner)
+static void V_RecordSource (int kind, int number, int part, int owner)
 {
 	sceneentrysource_t	*src = &r_entity_sources[r_numentities];
 
+	if (!r_recording)
+		return;
 	src->number = number;
 	src->kind = kind;
 	src->part = part;
 	src->owner = owner;
-	src->hidden = 0;
 }
 
 void V_AddEntity (entity_t *ent, int kind, int number, int part)
 {
 	if (r_numentities >= MAX_ENTITIES)
 		return;
-	V_RecordSource (number, kind, part, 0);
+	V_RecordSource (kind, number, part, 0);
 	r_entities[r_numentities++] = *ent;
 }
 
@@ -131,9 +135,9 @@ int KP_SceneAddEntity (const entity_t *ent)
 	if (!ent || !KP_FrameEventsInScene () || r_numentities >= MAX_ENTITIES)
 		return 0;
 	if (upstream)
-		V_RecordSource (0, KP_SCENE_LOCAL, KP_SCENE_PART_WHOLE, 0);
+		V_RecordSource (KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE, 0);
 	else
-		V_RecordSource (0, KP_SCENE_MODULE, KP_SCENE_PART_WHOLE, handle);
+		V_RecordSource (KP_SCENE_MODULE, 0, KP_SCENE_PART_WHOLE, handle);
 	r_entities[r_numentities] = *ent;
 	r_entities[r_numentities].anim = 0;
 	r_entities[r_numentities].drawn = 0;
@@ -146,41 +150,42 @@ int KP_SceneEntityCount (void)
 	return KP_FrameEventsInScene () ? r_numentities : 0;
 }
 
-// the end of a member in the struct, as CALL_END in kpframe.c
-#define INFO_END(m)		(offsetof (kpsceneentity_t, m) + sizeof (((kpsceneentity_t *)0)->m))
-
 entity_t *KP_SceneEntity (int index, kpsceneentity_t *info)
 {
-	const sceneentrysource_t	*src;
-
 	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities)
 		return NULL;
-	src = &r_entity_sources[index];
 	if (info && info->size <= (int)sizeof (*info))
 	{
-		if (info->size >= (int)INFO_END (number))
+		// a scene that records no sources says 0 for them
+		const sceneentrysource_t	none = { 0 }, *src = r_recording ? &r_entity_sources[index] : &none;
+
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, number))
 			info->number = src->number;
-		if (info->size >= (int)INFO_END (kind))
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, kind))
 			info->kind = src->kind;
-		if (info->size >= (int)INFO_END (part))
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, part))
 			info->part = src->part;
-		if (info->size >= (int)INFO_END (owner))
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, owner))
 			info->owner = src->owner;
-		if (info->size >= (int)INFO_END (hidden))
-			info->hidden = src->hidden;
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, hidden))
+			info->hidden = r_numhidden && r_entity_hidden[index];
 	}
 	return &r_entities[index];
 }
 
 void KP_SceneEntityHide (int index)
 {
-	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities || r_entity_sources[index].hidden)
+	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities)
 		return;
-	r_entity_sources[index].hidden = 1;
+	if (!r_numhidden)
+		memset (r_entity_hidden, 0, sizeof (r_entity_hidden));	// the marks of an earlier scene
+	else if (r_entity_hidden[index])
+		return;
+	r_entity_hidden[index] = 1;
 	r_numhidden++;
 }
 
-// takes the hidden entries out of the list and of its sources, keeping the order of the rest
+// takes the hidden entries out of the list and of its sources (when recorded), keeping the order of the rest
 static void V_DropHidden (void)
 {
 	int		i, n;
@@ -189,10 +194,12 @@ static void V_DropHidden (void)
 		return;
 	for (i = n = 0; i < r_numentities; i++)
 	{
-		if (r_entity_sources[i].hidden)
+		if (r_entity_hidden[i])
 			continue;
 		r_entities[n] = r_entities[i];
-		r_entity_sources[n++] = r_entity_sources[i];
+		if (r_recording)
+			r_entity_sources[n] = r_entity_sources[i];
+		n++;
 	}
 	r_numentities = n;
 	r_numhidden = 0;

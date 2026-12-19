@@ -49,9 +49,10 @@ See the GNU General Public License for more details.
  *     only. Inside the two events an entry keeps its index, and the entry a registrant has just added is the last.
  *     No index or pointer says anything about the list as rendered: after SceneAssembled the hidden entries are
  *     taken out and the list is sorted.
- *   Order: the entries of one server entity are next to each other. The client's come in this order: the server's
- *     entities, the client's own (beams, explosions), the view weapon, then the casings (upstream's registrant). The
- *     modules' come after, in the order they registered, and the last writer wins.
+ *   Order: first the entries added in SceneAssembling, in the order the registrants were called; then the server's
+ *     entities (the entries of one server entity next to each other), the client's own (beams, explosions), the view
+ *     weapon and the casings (upstream's SceneAssembled registrant); then the entries added in SceneAssembled by the
+ *     modules, in the order they registered. The last writer wins.
  *   What a module may change: any member of an entry, to a value this header or the renderer's interface defines for
  *     it; never drawn. It sets anim only to 0, and must when it changes model, and does when its own frame and
  *     oldframe are to count; any other value is ignored (the entry is drawn from its animation request). On an
@@ -66,7 +67,13 @@ See the GNU General Public License for more details.
  *     part (the model part 0 to 7 or a KP_SCENE_PART_* value; KP_SCENE_PART_WHOLE for the client's own and a
  *     module's entries), owner (the module's registration that added it) and hidden. Only the members that lie
  *     within size are filled, each tested by name; a size above sizeof (kpsceneentity_t) leaves info as it is, and
- *     one below the end of number fills nothing. info may be NULL.
+ *     one below the end of number fills nothing. info may be NULL. A scene records where its entries came from only
+ *     when a module had a SceneAssembling or SceneAssembled call registered as the scene was cleared; in a scene that
+ *     did not, KP_SceneEntity still gives the entry, and info has kind, number, part and owner 0 and hidden as marked.
+ *     A registrant added during a scene's events (modules register only in their start-up calls, so this is
+ *     upstream's own) gets the entries' information from the next scene. A registration struct of a wrong size is
+ *     refused with a line, while an info record larger than the engine's own is left untouched: a module built later
+ *     reads what this engine knows.
  *   Upstream's own entries: they are visible and changeable under the same rules. The player's own body is not in
  *     the list in first person (the client skips it); in the chase camera it is, as the server entity playernum. The
  *     casings are KP_SCENE_LOCAL.
@@ -78,9 +85,9 @@ See the GNU General Public License for more details.
  *     it is is the server's choice: the module checks it against its own tables before using it as an index. The
  *     entry's origin, angles, frame, oldframe and skinnum came from a server or a demo.
  *   Errors, threads and absence: no call ends by Com_Error; all are for the main thread; KP_HAVE_FRAME_EVENTS covers
- *     them, with an entry in the change section of DOWNSTREAM.md when they were added.
- *   Cost when unused: one copy of five ints for each entry added (its source) and one test of a count before the
- *     sort.
+ *     them, with an entry in the change section of DOWNSTREAM.md when they are added.
+ *   Cost when unused: in a scene with no module's SceneAssembling or SceneAssembled call, one test of a flag for each
+ *     entry added and one test of a count before the sort; a scene with one copies four ints for each entry added.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels. A registrant may change
  * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
@@ -164,7 +171,7 @@ typedef struct
 	int		screen_width, screen_height;	// in pixels
 	int		hud_width, hud_height;			// the screen in the HUD's units, which this call's 2D drawing uses
 	float	hud_scale;						// pixels per HUD unit, 1 or more
-	// SceneAssembling, SceneAssembled and HudDrawing (zero in FrameDrawn); appended after the fields above
+	// SceneAssembling, SceneAssembled and HudDrawing (zero in FrameDrawn)
 	int		playernum;			// the entity number of the client's own player, as the server gave it
 } kpframe_t;
 
@@ -222,14 +229,17 @@ void			KP_SceneEntityHide (int index);	// the entry is not drawn; one that is no
 
 // ---- internal: not part of the extension point; may change at any time without an entry in DOWNSTREAM.md ----
 
+// the end of a member in a struct, as REFEX_END in ref_ex.h: a struct of at least this size has the member
+#define KP_MEMBER_END(type, m)	(offsetof (type, m) + sizeof (((type *)0)->m))
+
 // the client's side: upstream's own registrants (up to 4, apart from the modules' 16, so a full table of modules cannot
 // refuse them); the same as KP_FrameEventsAdd, and called before the modules' at each event. Refused, with one line
 // printed and 0 returned, inside a module's call, so that a module cannot take upstream's places.
+int		KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user);
+
 // the registration being called: its handle, and in *upstream whether it is upstream's own; 0 and 0 outside a call.
 // Inside an event fired from a call, the inner call's values, and the outer's again once it has returned.
 int		KP_FrameEventsCalling (int *upstream);
-
-int		KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user);
 
 // the client's side: the moments that fire the events (cl_view.c, cl_scrn.c); not for modules. HudDrawing is two
 // events, one for each side of the status display.
@@ -246,6 +256,7 @@ typedef enum
 // after_call, when not NULL, is called after each registrant's call to the event (HudDrawing: sets the HUD's scale again)
 void	KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*after_call) (void));
 int		KP_FrameEventsHas (kpframeevent_t event);	// 1 when a registrant has a call for the event
+int		KP_FrameEventsModulesInScene (void);	// 1 when a module has a SceneAssembling or SceneAssembled call
 int		KP_FrameEventsInScene (void);	// 1 while SceneAssembling or SceneAssembled registrants are being called
 void	KP_FrameEventsReset (void);		// no event is running (CL_Frame: an error may have left one)
 
