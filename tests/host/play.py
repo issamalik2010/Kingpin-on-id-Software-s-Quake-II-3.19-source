@@ -643,8 +643,9 @@ def run_engine(
     """runs the console script cfg in the engine with the null renderer and SDL3 (engine_into), from a new folder in the
     system's temporary folder (the engine's basedir: it writes its files to its main folder) with the game folder
     (a.game) as cddir and ENGINE_SET and settings set. files are copied in first (a source and its path in the folder;
-    a folder is copied whole). The renderer digest, the console log, the folders of main named in keep and the engine's
-    exit code (-1 when it took longer than ENGINE_TIMEOUT: an error box waits for an answer) go to play."""
+    a folder is copied whole). The renderer digest, the console log, the structured log, the folders of main named
+    in keep and the engine's exit code (-1 when it took longer than ENGINE_TIMEOUT: an error box waits for an answer) go
+    to play."""
     play.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kphost-engine-", ignore_cleanup_errors=True) as base:
         root = Path(base)
@@ -668,6 +669,8 @@ def run_engine(
         for name, to in (("digest.txt", "digest.txt"), ("qconsole.log", "console.log")):
             if (root / "main" / name).is_file():
                 shutil.copyfile(root / "main" / name, play / to)
+        if (root / "last-run.log").is_file():  # the structured log, beside the executable
+            shutil.copyfile(root / "last-run.log", play / "last-run.log")
         for name in keep:
             if (root / "main" / name).is_dir():
                 shutil.rmtree(play / name, ignore_errors=True)

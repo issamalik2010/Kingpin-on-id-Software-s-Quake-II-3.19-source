@@ -46,6 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "replay"))
 
 TAG = "downstream: "
+DEBUG = "log_level debug"  # the structured log (last-run.log) holds upstream's developer lines
+LOG = "last-run.log"
+REMOVED = "frame events: "  # upstream's developer line when it removes what a module left at its Shutdown call
 COMMAND = "example_hello"  # the example module's command
 IDENTITY = ("Example Kingpin: Kingpin release", " example 0.1+")  # the example's identity on the start-up line
 UPSTREAM = "Kingpin release"
@@ -77,6 +80,30 @@ def unknown(lines: list[str]) -> bool:
 def calls(lines: list[str]) -> list[str]:
     """the recorded calls, in order"""
     return [line[line.index(TAG) + len(TAG) :].strip() for line in lines if TAG in line]
+
+
+def shutdown_lines(lines: list[str]) -> list[str]:
+    """each module's Shutdown call and upstream's developer line about the registrations it removed, in order"""
+    out = []
+    for raw in lines:
+        line = raw.rstrip().rstrip('"')  # the log quotes its text
+        if TAG in line and line.endswith(" shutdown"):
+            out.append(line[line.index(TAG) + len(TAG) :].strip())
+        elif REMOVED in line and line.endswith(" removed"):
+            out.append(line[line.index(REMOVED) + len(REMOVED) :].strip())
+    return out
+
+
+def frame_problem(lines: list[str], modules: list[str]) -> str | None:
+    """None when upstream removed the registration each module left, right after that module's Shutdown call (the
+    server runs with developer and verbose set); a build without modules prints no such line"""
+    want = []
+    for m in reversed(modules):
+        want += [f"{m} shutdown", f"1 registrations of module {modules.index(m)} removed"]
+    got = shutdown_lines(lines)
+    if got == want:
+        return None
+    return "Shutdown calls and what was removed after them: want " + " | ".join(want) + ", got " + " | ".join(got)
 
 
 def each(modules: list[str], call: str, *, reverse: bool = False) -> list[str]:
@@ -120,7 +147,7 @@ def compare(what: str, got: list[str], want: list[str], log: Path) -> int:
     return 1
 
 
-def dedicated_problem(output: list[str], modules: list[str]) -> str | None:
+def dedicated_problem(output: list[str], log: list[str], modules: list[str]) -> str | None:
     """what is wrong with the dedicated server's output besides the order of the calls, None when nothing"""
     start = next(line for line in output if UPSTREAM in line)
     named = all(text in start for text in IDENTITY)
@@ -132,7 +159,7 @@ def dedicated_problem(output: list[str], modules: list[str]) -> str | None:
         return f"a build without modules knows {COMMAND}"
     if modules and greeting(output) != str(PLAYER):
         return f"{GREETING} is {greeting(output)!r}: the player's config.cfg must win over the defaults file"
-    return None
+    return frame_problem(log, modules)
 
 
 def dedicated(a: argparse.Namespace, modules: list[str]) -> int:
@@ -146,7 +173,7 @@ def dedicated(a: argparse.Namespace, modules: list[str]) -> int:
         (game / "main" / "default.cfg").write_text(f"{COMMAND}\n")  # runs after the modules' start-up
         (game / "main" / DEFAULTS[0]).write_text(DEFAULTS[1])
         (game / "main" / "config.cfg").write_text(f"set {GREETING} {PLAYER}\n")  # the player's own
-        c = Console(a.kingpin, game, home)  # dedicated 1, noudp 1, ip 127.0.0.1, public 0
+        c = Console(a.kingpin, game, home, (DEBUG,))  # dedicated 1, noudp 1, ip 127.0.0.1, public 0
         if not c.wait_for(UPSTREAM):
             c.finish(0)
             c.save(out / "dedicated.log")
@@ -156,10 +183,12 @@ def dedicated(a: argparse.Namespace, modules: list[str]) -> int:
             c.send(line)
         code = c.finish()
         c.save(out / "dedicated.log")
+        found = sorted(home.rglob(LOG))  # the structured log, in the home folder
+        log = found[0].read_text(errors="replace").splitlines() if found else []
     if code != 0:
         print(f"modules dedicated: FAIL: the server ended with {code!r}, not 0")
         return 1
-    problem = dedicated_problem(c.output, modules)
+    problem = dedicated_problem(c.output, log, modules)
     if problem:
         print(f"modules dedicated: FAIL: {problem}")
         return 1
@@ -192,7 +221,7 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
     (out / DEMO).write_bytes(demo())
     (out / "kpdm.cfg").write_text(f"echo {DEMO_ENDED}\nkillserver\ngame kpdm_other\nwait\nquit\n")
     files = ((defaults, f"main/{DEFAULTS[0]}"), (out / DEMO, f"main/demos/{DEMO}"), (out / "kpdm.cfg", "main/kpdm.cfg"))
-    settings = ("ip 127.0.0.1",)
+    settings = ("ip 127.0.0.1", DEBUG)
     if gl:
         settings += (f"gl_driver {Path(a.gl_driver).resolve().as_posix()}", "vid_fullscreen 0", "gl_mode 3")
     log = out / "console.log"
@@ -210,6 +239,12 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
         return 1
     if modules and greeting(lines) != "7":
         print(f"modules engine: FAIL: {GREETING} is {greeting(lines)!r}, not the defaults file's 7 (see {log})")
+        return 1
+    structured = out / LOG
+    log_lines = structured.read_text(errors="replace").splitlines() if structured.is_file() else []
+    problem = frame_problem(log_lines, modules)
+    if problem:
+        print(f"modules engine: FAIL: {problem} (see {structured})")
         return 1
 
     def ref(call: str, *, reverse: bool = False) -> list[str]:

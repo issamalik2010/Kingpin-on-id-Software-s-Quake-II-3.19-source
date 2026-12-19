@@ -43,6 +43,7 @@ See the GNU General Public License for more details.
 #endif
 
 struct refexport_s;
+struct entity_s;
 struct refimport_s;
 struct game_import_s;
 struct game_export_s;
@@ -67,10 +68,14 @@ const char	*Host_GameLibrary (void);	// server mode: the game library played in 
 // client.c
 void	Host_WriteConfigstrings (FILE *f);	// once the client is active: its configstrings, one cs line each
 int		Host_ClientActive (void);
+void	Host_FrameEventsInit (void);	// frameevents.c: the command host_frameevents
 
 // ref_null.c: the null renderer; the cvars null_digest and null_trace name the files it writes each frame's section
 // hashes and its sections in full to
 int			GetRefAPIEx (const struct refimport_s *ri, struct refexport_s *re);
+float		Null_Scale2D (void);	// the scale the client last gave Set2DScale
+// the entities of the last RenderFrame, as the renderer got them
+const struct entity_s	*Null_SceneEntities (int *count);
 const char	*Null_FrameDigest (void);	// " <section>=<hash>..." of the frame drawn since the last call, or NULL
 
 // clrec.c: the client-state log

@@ -31,6 +31,16 @@ that no call is made and the example's command is unknown. A build with other mo
 | `downstream.engine_gl` | Windows, `KP_MESA_DIR` | the same run with the real renderer on Mesa: the renderer parts' calls among the engine parts', and the two orders of KP-RFC 0001 section 8.2: the engine parts' `MapRegistering` before the renderer parts', the renderer parts' `AssetSourcesChanged` (from the images freed at the game-folder change) before the engine parts' `GameFolderChanged` |
 | `downstream.renderer` | Windows, `KP_MESA_DIR` | the renderer played through the replay scene `state_vid_restart`: the renderer parts' `Startup`, `MapRegistering` (the scene registers a map), `Shutdown` in reverse order, and both again |
 
+Both engine parts register a frame event in `Startup` (the first module a FrameDrawn, the second a HudDrawing) and
+neither removes it at `Shutdown`. `downstream.dedicated` and `downstream.engine` run with `log_level debug` and check that
+upstream's line `frame events: 1 registrations of module N removed` in `last-run.log` follows each module's `Shutdown`
+line (the second module's first), and that a build without modules prints none. The line is printed only for a module that left a
+registration.
+
+The first module's frame event also has a SceneAssembled call that reads each of the scene's entries with
+`KP_SceneEntityCount` and `KP_SceneEntity` (with its info) and calls `KP_SceneEntityHide` with no entry, which does
+nothing: a link check, so that the build shows the three compile and link for a module; no test reads the result.
+
 The renderer parts and the client's calls are not run on Linux: `kpreplay` is Windows only, and the Linux test is a
 dedicated server. Without `KP_MESA_DIR` the renderer parts' `AssetSourcesChanged` and the order between the two
 programs' calls are not recorded.

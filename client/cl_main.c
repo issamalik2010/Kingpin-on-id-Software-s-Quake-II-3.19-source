@@ -726,6 +726,7 @@ void CL_ClearState (void)
 
 // wipe the entire cl structure
 	memset (&cl, 0, sizeof(cl));
+	cls.epoch++;
 	memset (&cl_entities, 0, sizeof(cl_entities));
 	CL_AnimClear ();
 	CL_FlamesClear ();
@@ -3211,6 +3212,41 @@ float CL_FrameRateLimit (void)
 	return cl_maxfps ? cl_maxfps->value : 0;
 }
 
+// CL_Frame: the frame events' frame_ms and frame_exact_ms
+static int		cl_frame_ms;
+static float	cl_frame_exact_ms;
+
+// the values every frame event has: reads only
+void CL_FrameValues (kpframe_t *f)
+{
+	memset (f, 0, sizeof(*f));
+	f->framecount = cls.framecount;
+	if (cls.state == ca_active)
+		f->flags |= KPF_ACTIVE;
+	if (cl_paused->value)
+		f->flags |= KPF_PAUSED;
+	if (cl.attractloop)
+		f->flags |= KPF_DEMO;
+	if (cl_timedemo->value)
+		f->flags |= KPF_TIMEDEMO;
+	f->epoch = cls.epoch;
+	f->time = cl.time;
+	f->time_frac = cl_time_frac;
+	f->frame_ms = cl_frame_ms;
+	f->frame_exact_ms = cl_frame_exact_ms;
+}
+
+// fires the FrameDrawn frame event: the frame-wide values only
+static void CL_FrameDrawn (void)
+{
+	kpframe_t	f;
+
+	if (!KP_FrameEventsHas (KP_FRAMEDRAWN))
+		return;
+	CL_FrameValues (&f);
+	KP_FrameEventsFire (KP_FRAMEDRAWN, &f, NULL);
+}
+
 #define CL_DL_RENDER_MS		50		// while downloading: the screen is drawn every 50 ms (20 fps), the network every pass
 
 void CL_Frame (int msec)
@@ -3228,6 +3264,7 @@ void CL_Frame (int msec)
 	if (dedicated->value)
 		return;
 
+	KP_FrameEventsReset ();
 	CL_DemoFrame ();		// the wheel's change of a demo's speed, or its going back
 
 	extratime += msec;
@@ -3365,9 +3402,11 @@ void CL_Frame (int msec)
 			perf_cmd_real_ms += extra_exact;
 	}
 	rate_live = rate_live && !cl.attractloop;
+	cl_frame_exact_ms = (float)extra_exact;
 	extra_exact = 0;
 
 	frame_ms = extratime;
+	cl_frame_ms = frame_ms;
 	extratime = 0;
 #if 0
 	if (cls.frametime > (1.0 / cl_minfps->value))
@@ -3479,6 +3518,8 @@ void CL_Frame (int msec)
 	if (host_speeds->value)
 		time_after_ref = Sys_Milliseconds ();
 	LAG_T (t_scr1);
+
+	CL_FrameDrawn ();
 
 	// update audio
 	CL_AnimEventsFrame ();

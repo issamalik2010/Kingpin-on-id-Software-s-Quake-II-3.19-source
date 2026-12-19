@@ -330,12 +330,23 @@ static void Entities (const refdef_t *fd)
 			ent_text.p + ent_start[order[i]]);
 }
 
+static const entity_t	*last_entities;		// the last RenderFrame's list and its length
+static int				last_num_entities;
+
+const entity_t *Null_SceneEntities (int *count)
+{
+	*count = last_num_entities;
+	return last_entities;
+}
+
 static void Null_RenderFrame (refdef_t *fd)
 {
 	rr_buf_t	*b;
 	int			i;
 
 	world_frames++;
+	last_entities = fd->entities;
+	last_num_entities = fd->num_entities;
 	b = &sections[SEC_REFDEF];
 	RR_Printf (b, "refdef");
 	RR_PutStruct (b, rr_refdef_fields, fd, HandleOf, NULL);
@@ -553,8 +564,16 @@ static void Null_AddFogBrush (void *pos, float f)
 	RR_Printf (&sections[SEC_CALLS], "AddFogBrush %.9g,%.9g,%.9g %.9g\n", v[0], v[1], v[2], f);
 }
 
+static float	scale_2d;
+
+float Null_Scale2D (void)
+{
+	return scale_2d;
+}
+
 static void Null_Set2DScale (float s)
 {
+	scale_2d = s;
 	RR_Printf (&sections[SEC_2D], "Set2DScale %.9g\n", s);
 }
 

@@ -53,6 +53,17 @@ dlight_t	r_dlights[MAX_DLIGHTS];
 int			r_numentities;
 entity_t	r_entities[MAX_ENTITIES];
 
+// where each entry of r_entities came from, in the same order (the members of kpsceneentity_t that describe an entry;
+// its size and hidden mark do not belong in the record)
+typedef struct
+{
+	int		number, kind, part, owner;
+} sceneentrysource_t;
+static sceneentrysource_t	r_entity_sources[MAX_ENTITIES];
+static qboolean	r_recording;	// this scene records the sources: a module has a call in SceneAssembling or SceneAssembled
+static byte	r_entity_hidden[MAX_ENTITIES];	// KP_SceneEntityHide's marks, valid while r_numhidden is above 0
+static int	r_numhidden;		// the entries marked hidden in the scene being built
+
 int			r_numparticles;
 particle_t	r_particles[MAX_PARTICLES];
 
@@ -81,6 +92,8 @@ void V_ClearScene (void)
 	demo_frames = SV_DemoFrames ();
 	r_numdlights = 0;
 	r_numentities = 0;
+	r_numhidden = 0;
+	r_recording = KP_FrameEventsModulesInScene ();
 	r_numparticles = 0;
 	r_numlightpaints = 0;
 	r_numweatherparticles = 0;
@@ -93,11 +106,164 @@ V_AddEntity
 
 =====================
 */
-void V_AddEntity (entity_t *ent)
+static void V_RecordSource (int kind, int number, int part, int owner)
+{
+	sceneentrysource_t	*src = &r_entity_sources[r_numentities];
+
+	if (!r_recording)
+		return;
+	src->number = number;
+	src->kind = kind;
+	src->part = part;
+	src->owner = owner;
+}
+
+void V_AddEntity (entity_t *ent, int kind, int number, int part)
 {
 	if (r_numentities >= MAX_ENTITIES)
 		return;
+	V_RecordSource (kind, number, part, 0);
 	r_entities[r_numentities++] = *ent;
+}
+
+// upstream's registrants (the casings) add the client's own entries, a module's are its own
+int KP_SceneAddEntity (const entity_t *ent)
+{
+	int		upstream;
+	int		handle = KP_FrameEventsCalling (&upstream);
+
+	if (!ent || !KP_FrameEventsInScene () || r_numentities >= MAX_ENTITIES)
+		return 0;
+	if (upstream)
+		V_RecordSource (KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE, 0);
+	else
+		V_RecordSource (KP_SCENE_MODULE, 0, KP_SCENE_PART_WHOLE, handle);
+	r_entities[r_numentities] = *ent;
+	r_entities[r_numentities].anim = 0;
+	r_entities[r_numentities].drawn = 0;
+	r_numentities++;
+	return 1;
+}
+
+int KP_SceneEntityCount (void)
+{
+	return KP_FrameEventsInScene () ? r_numentities : 0;
+}
+
+entity_t *KP_SceneEntity (int index, kpsceneentity_t *info)
+{
+	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities)
+		return NULL;
+	if (info && info->size <= (int)sizeof (*info))
+	{
+		// a scene that records no sources says 0 for them
+		const sceneentrysource_t	none = { 0 }, *src = r_recording ? &r_entity_sources[index] : &none;
+
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, number))
+			info->number = src->number;
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, kind))
+			info->kind = src->kind;
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, part))
+			info->part = src->part;
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, owner))
+			info->owner = src->owner;
+		if (info->size >= (int)KP_MEMBER_END (kpsceneentity_t, hidden))
+			info->hidden = r_numhidden && r_entity_hidden[index];
+	}
+	return &r_entities[index];
+}
+
+void KP_SceneEntityHide (int index)
+{
+	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities)
+		return;
+	if (!r_numhidden)
+		memset (r_entity_hidden, 0, sizeof (r_entity_hidden));	// the marks of an earlier scene
+	else if (r_entity_hidden[index])
+		return;
+	r_entity_hidden[index] = 1;
+	r_numhidden++;
+}
+
+// takes the hidden entries out of the list and of its sources (when recorded), keeping the order of the rest
+static void V_DropHidden (void)
+{
+	int		i, n;
+
+	if (!r_numhidden)
+		return;
+	for (i = n = 0; i < r_numentities; i++)
+	{
+		if (r_entity_hidden[i])
+			continue;
+		r_entities[n] = r_entities[i];
+		if (r_recording)
+			r_entity_sources[n] = r_entity_sources[i];
+		n++;
+	}
+	r_numentities = n;
+	r_numhidden = 0;
+}
+
+static int	v_eye;		// the eye of the scene being built (stereo: 1 for the second)
+
+static void V_SceneValues (kpframe_t *f)
+{
+	CL_FrameValues (f);
+	f->eye = v_eye;
+	f->lerpfrac = cl.lerpfrac;
+	f->gravity = cl.frame.playerstate.pmove.gravity;
+	f->playernum = cl.playernum + 1;
+}
+
+// the view as last rendered: the point of view, its axes and fields of view, and its rectangle in pixels
+static void V_ViewValues (kpframe_t *f)
+{
+	VectorCopy (cl.refdef.vieworg, f->vieworg);
+	VectorCopy (cl.v_forward, f->forward);
+	VectorCopy (cl.v_right, f->right);
+	VectorCopy (cl.v_up, f->up);
+	f->fov_x = cl.refdef.fov_x;
+	f->fov_y = cl.refdef.fov_y;
+	f->gun_fov_y = cl.refdef.gun_fov_y;
+	f->x = cl.refdef.x;
+	f->y = cl.refdef.y;
+	f->width = cl.refdef.width;
+	f->height = cl.refdef.height;
+}
+
+void V_SceneAssembling (void)
+{
+	kpframe_t	f;
+
+	if (!KP_FrameEventsHas (KP_SCENEASSEMBLING))
+		return;
+	V_SceneValues (&f);
+	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f, NULL);
+}
+
+static void V_SceneAssembled (void)
+{
+	kpframe_t	f;
+	int			i;
+
+	if (KP_FrameEventsHas (KP_SCENEASSEMBLED))
+	{
+		V_SceneValues (&f);
+		V_ViewValues (&f);
+		for (i = 0; i < r_numentities; i++)
+			if (r_entities[i].flags & RF_WEAPONMODEL)
+				f.flags |= KPF_VIEWWEAPON;
+		KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
+	}
+	V_DropHidden ();		// also what SceneAssembling hid
+}
+
+// the values of HudDrawing: the scene's, with the view just drawn (the last scene's when it was shown again)
+void V_HudValues (kpframe_t *f)
+{
+	V_SceneValues (f);
+	V_ViewValues (f);
 }
 
 
@@ -972,20 +1138,20 @@ V_RenderView
 
 ==================
 */
-void V_RenderView( float stereo_separation )
+qboolean V_RenderView( float stereo_separation, int eye )
 {
 	int			i;
 	kp_lightflare_t	*fl;
 	vec3_t p;
 
 	if (cls.state != ca_active)
-		return;
+		return false;
 
 	if (!cl.refresh_prepped)
-		return;			// still loading
+		return false;		// still loading
 
 	if (m_mainmenu_active)	// Kingpin: no refdef while the main menu covers the screen
-		return;			// still loading
+		return false;
 
 	if (cl_timedemo->value)
 	{
@@ -1235,6 +1401,8 @@ void V_RenderView( float stereo_separation )
 		}
 	}
 
+	v_eye = eye;
+
 	// an invalid frame will just use the exact previous refdef
 	// we can't use the old frame if the video mode has changed, though...
 	if ( cl.frame.valid && (cl.force_refdef || !cl_paused->value) )
@@ -1282,7 +1450,7 @@ void V_RenderView( float stereo_separation )
 		cl.refdef.height = scr_vrect.height;
 		cl.refdef.fov_y = CalcFov (cl.refdef.fov_x, cl.refdef.width, cl.refdef.height);
 		V_AdjustFov ();
-		CL_AddCasings ();
+		V_SceneAssembled ();
 		cl.refdef.areabits = cl.frame.areabits;
 		cl.refdef.time = cl.time*0.001;
 		if (cl_time_frac)
@@ -1335,6 +1503,7 @@ void V_RenderView( float stereo_separation )
 		scr_vrect.y+scr_vrect.height-1);
 
 	SCR_DrawCrosshair ();
+	return true;
 }
 
 

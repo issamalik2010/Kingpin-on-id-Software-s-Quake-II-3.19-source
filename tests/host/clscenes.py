@@ -24,7 +24,8 @@ MAP = "gen_rooms"
 FRAMES = 250  # host frames (10 ms each) of a scene: 2.5 seconds of game time
 ENTER = 10  # a server frame by which the client is in the game (it enters at frame 3)
 FIRST = 3  # the first entity number a scene uses (1 is the client, 2 the map's door)
-EF_ROTATE, EF_COLOR_SHELL, EF_ANIM01, EF_ANIM23, EF_ANIM_ALL, EF_ANIM_ALLFAST = 1, 0x100, 0x400, 0x800, 0x1000, 0x2000
+EF_ROTATE, EF_COLOR_SHELL, EF_POWERSCREEN = 1, 0x100, 0x200
+EF_ANIM01, EF_ANIM23, EF_ANIM_ALL, EF_ANIM_ALLFAST = 0x400, 0x800, 0x1000, 0x2000
 RF_MINLIGHT, RF_FULLBRIGHT, RF_TRANSLUCENT, RF_GLOW = 1, 8, 32, 512
 RF_SHELL_RED, RF_SHELL_GREEN, RF_SHELL_BLUE = 1024, 2048, 4096
 RF2_FLAMESHOOTER, RF2_FLAMETHROWER, RF2_PASSLIGHT = 1, 2048, 32768
@@ -1495,6 +1496,347 @@ def demo_rewind() -> Scene:
         s.cl(frame, f"host_key {key}")
         s.cl(frame + 8, "host_demo")
         s.prints.append(f"host_demo playing 1 {after}")
+    return s
+
+
+# ---- the frame events (client/kpframe.c; host_frameevents: host/frameevents.c) ----
+
+
+def events_line(
+    assembling: int,
+    assembled: int,
+    hud: int,
+    flags: int,
+    epoch: int,
+    *,
+    drawn: int,
+    added: int | None = None,
+    eyes: int = 0,
+) -> str:
+    """host_frameevents' summary of an interval: two observers saw the same counts, the scene events in the order they
+    registered and HudDrawing in the order of its sides, the first added an entity at each SceneAssembled, the events
+    of one frame shared one framecount, and the add from the command itself, outside the events, was refused. FrameDrawn
+    (second observer only) came once in each client frame that ran, none of the entities it tried to add was taken, and
+    its values had no scene, view or HUD part. The sizes are those of the host's last HudDrawing (none: 0)"""
+    size = "screen 640x480 hud 640x480 scale 1" if hud else "screen 0x0 hud 0x0 scale 0"
+    return (
+        f"host_frameevents assembling {assembling} assembled {assembled} hud {hud} drawn {drawn} flags {flags} "
+        f"epoch {epoch} eyes {eyes} order ab added {assembled if added is None else added} refused 0 outside 0 {size}"
+    )
+
+
+KPF_ACTIVE, KPF_PAUSED, KPF_DEMO = 1, 2, 4
+
+
+@scene
+def frame_events() -> Scene:
+    """The client's frame events: two observers registered by host_frameevents are called, A before B, at each scene
+    built (SceneAssembling and SceneAssembled), and in HudDrawing at each view drawn, B before the status display and A
+    after it. While the game is paused (the pause command takes in kphost) no scene is built but the view is still
+    drawn, so HudDrawing goes on; in the main menu, which also pauses a single-player game, and with no game, neither
+    comes. B also has FrameDrawn, which comes once in every client frame that runs: in the menu, in the frames of the
+    loading plaque and with no game too, where nothing else does; the entity B tries to add in it is refused. A map
+    change raises the epoch; once A is removed B goes on alone. A adds a box in front of the view at each
+    SceneAssembled."""
+    s = new(frame_events, frames=700)
+    s.cl(150, "host_frameevents on")
+    s.cl(200, "host_frameevents")
+    s.cl(210, "pause")
+    s.cl(211, "host_frameevents")
+    s.cl(260, "host_frameevents")
+    s.cl(270, "pause")
+    s.cl(271, "host_frameevents")
+    s.cl(320, "host_frameevents")
+    s.cl(330, "map gen_rooms2")
+    s.cl(450, "host_frameevents")
+    s.cl(460, "host_key esc")
+    s.cl(461, "host_frameevents")
+    s.cl(510, "host_frameevents")
+    s.cl(520, "host_key esc")
+    s.cl(530, "host_frameevents off")
+    s.cl(531, "host_frameevents")
+    s.cl(580, "host_frameevents")
+    s.cl(590, "disconnect")
+    s.cl(591, "host_frameevents")
+    s.cl(640, "host_frameevents")
+    # one line for each print above: the interval since the print before it. The epoch is 1 from the connection, 2
+    # after the map change; it prints -1 for an interval with no event. The frame of the disconnect does not run (the
+    # rate limit of a client with no server). FrameDrawn counts the frames of the interval, the loading plaque's
+    # included. The HUD is drawn in the frames a pause leaves with no scene, and in the frame the pause or the menu
+    # comes in.
+    on, paused = KPF_ACTIVE, KPF_ACTIVE | KPF_PAUSED
+    s.prints += [
+        events_line(50, 50, 50, on, 1, drawn=50),  # 50 frames, each a scene
+        events_line(10, 10, 11, paused, 1, drawn=11),  # the pause comes in the 11th frame: no scene in it
+        events_line(0, 0, 49, paused, 1, drawn=49),  # paused: no scene, and the HUD is drawn
+        events_line(1, 1, 11, paused, 1, drawn=11),  # unpaused in the 11th frame
+        events_line(49, 49, 49, on, 1, drawn=49),
+        events_line(109, 109, 109, on, 2, drawn=112),  # the map change: frames of the loading plaque have no scene
+        events_line(10, 10, 11, paused, 2, drawn=11),  # the menu pauses a single-player game in the 11th frame
+        events_line(0, 0, 0, 0, -1, drawn=49),  # in the menu: no scene
+        events_line(11, 11, 11, on, 2, drawn=21, added=10),  # the menu closes; A is removed before the last frame
+        events_line(49, 49, 49, on, 2, drawn=49, added=0),  # B alone
+        events_line(10, 10, 10, on, 2, drawn=10, added=0),
+        events_line(0, 0, 0, 0, -1, drawn=49),  # no game: no scene
+    ]
+    return s
+
+
+@scene
+def frame_events_demo() -> Scene:
+    """The frame events in a demo: the same observers are called while the game is recorded; while the recording made
+    in the session is played, through its start and a notch of the wheel that goes back a second, only FrameDrawn is,
+    once in every frame."""
+    s = new(frame_events_demo, frames=700)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(ENTER, "glide", 3, 0, 8, 0, 0, 0, 0, 40)
+    s.cl(30, "set cl_demowait 1")
+    s.cl(40, "host_frameevents on")
+    s.cl(60, "record rw")
+    s.cl(190, "stop")
+    s.cl(200, "demomap rw.dm2")
+    s.cl(201, "host_frameevents")
+    s.cl(260, "host_frameevents")
+    s.cl(330, "host_key mwheel_d")  # half speed
+    s.cl(359, "host_frameevents")
+    s.cl(360, "host_key mwheel_d")  # back one second
+    s.cl(380, "host_frameevents")
+    # kphost's demo playback draws no scene (the screen stays disabled, as in demo_rewind), so after the first interval
+    # no scene event comes: the scene shows that none does through a demo's start and a rewind, while FrameDrawn goes on
+    s.prints += [
+        events_line(161, 161, 161, KPF_ACTIVE, 1, drawn=161),
+        events_line(0, 0, 0, 0, -1, drawn=50),
+        events_line(0, 0, 0, 0, -1, drawn=99),
+        events_line(0, 0, 0, 0, -1, drawn=21),
+    ]
+    return s
+
+
+@scene
+def frame_events_demo_rewind() -> Scene:
+    """A demo rewound while the view is paused: the recording made in the session is played with the observers on (with
+    developer set, which keeps the screen on through the demo's start), the view is paused, and a notch of the wheel
+    goes back a second. The rewind makes the view again: the new epoch has one scene, before its HudDrawing, as the
+    frame events' contract has it, and the observers' check of that has not failed."""
+    s = new(frame_events_demo_rewind, frames=700)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(ENTER, "glide", 3, 0, 8, 0, 0, 0, 0, 40)
+    s.cl(30, "set cl_demowait 1")
+    s.cl(31, "set developer 1")
+    s.cl(60, "record rw")
+    s.cl(190, "stop")
+    s.cl(200, "demomap rw.dm2")
+    s.cl(201, "host_frameevents on")
+    s.cl(260, "host_frameevents")
+    s.cl(300, "set paused 1")
+    s.cl(330, "host_key mwheel_d")  # half speed
+    s.cl(340, "host_key mwheel_d")  # stopped
+    s.cl(369, "host_frameevents")
+    s.cl(370, "host_key mwheel_d")  # back one second
+    s.cl(375, "host_demo")
+    s.cl(400, "host_frameevents")
+    # the interval of the demo's start (the flags have the demo's bit), the paused interval to the rewind, the demo
+    # stopped at its first message, and the interval after the rewind: epoch 3, one scene, the HUD drawn in every frame
+    s.prints += [
+        events_line(48, 48, 48, KPF_ACTIVE | KPF_DEMO, 2, drawn=50),
+        events_line(40, 40, 109, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 2, drawn=109),
+        "host_demo playing 1 speed 0 messages 1",
+        events_line(1, 1, 31, KPF_ACTIVE | KPF_PAUSED | KPF_DEMO, 3, drawn=31),
+    ]
+    return s
+
+
+def scene_entries_lines(*, chase: bool) -> list[str]:
+    """What host_frameevents scene finds in the last scene of an interval (see the scene). The count is the number of
+    entries KP_SceneEntity gives, none beyond it; the first observer's SceneAssembling began with no entry and the
+    second's with the first's. The entries by kind: the player's own body (three parts, a server entity) only with the
+    chase camera, which has no view weapon; the client's own are a beam and the casings. The server entities' parts in
+    list order; the playernum and the player's entries; what the first observer did (4 entries hidden and marked, 1 part
+    changed, 1 model swapped, 4 info sizes giving what they promise); what the second saw of that, and its own entry;
+    what the renderer got: every entry that was not hidden, and none that was."""
+    player = 3 if chase else 0
+    server = 11 + player
+    local = 7 if chase else 6
+    count = server + (0 if chase else 1) + local + 1  # (and the module entry the first observer adds early)
+    return [
+        f"host_frameevents list count {count} walked {count} past_end 0 early a 0 b 1",
+        (
+            f"host_frameevents kinds server {server} viewweapon {0 if chase else 1} local {local} "
+            f"(beams 1 casings {local - 1}) module 1 stray 0"
+        ),
+        f"host_frameevents server{' 1:0,1,2' if chase else ''} 2:W 3:W 4:W,0,1,2 5:W,S 6:W 7:W,A",
+        f"host_frameevents viewweapon parts{'' if chase else ' 0'} playernum 1 own entries {player}",
+        "host_frameevents edits hidden 4 marked 4 tinted 1 swapped 1 sizes 5",
+        "host_frameevents order a 1 b 1 eyes pairs 0 same 0",
+        f"host_frameevents second count {count + 3} hidden 4 of_a 4 of_b 1 of_none 0 half 1 swapped 1 anim 0",
+        f"host_frameevents rendered {count} expected {count} missing 0 hidden_drawn 0 extra 0 half 1",
+    ]
+
+
+@scene
+def frame_events_scene_entries() -> Scene:
+    """The scene's entries as modules use them (host_frameevents scene): the first observer lists and changes them, the
+    second reads what the first did, and the renderer's list is what is left. Server entities: one hidden and replaced,
+    one of three model parts with one part changed, one with a colour shell (hidden), one drawn with another model, one
+    with an attached model (hidden); the view weapon, a laser beam and the casings are the client's. The player's body
+    is not in the list in first person; with the chase camera it is."""
+    s = new(frame_events_scene_entries, frames=400)
+    s.home_files[BOX_FRAMES] = "event frame 0.5 eject\nevent frame 2.5 eject\n"
+    s.home_files[BOX_EJECT] = EJECT_FILE
+    s.cl(20, "set cl_casingseed 7")
+    for part in ("head", "legs", "body"):
+        s.home_files[f"players/male_thug/{part}.mdx"] = "x"  # (the null renderer takes any file as the model)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.sv(0, "set", 4, "part", 0, TWOBOX, 0)
+    s.sv(0, "set", 4, "part", 1, BOX, 0)
+    s.sv(0, "set", 4, "part", 2, CUBE, 0)
+    s.sv(0, "spawn", 5, BALL, 230, 128, 0)
+    s.sv(0, "set", 5, "effects", EF_COLOR_SHELL)
+    s.sv(0, "set", 5, "renderfx", RF_SHELL_GREEN)
+    s.sv(0, "spawn", 6, BOX, 180, 200, 0)
+    s.sv(0, "spawn", 7, CUBE, 130, 200, 0)
+    s.sv(0, "set", 7, "effects", EF_POWERSCREEN)
+    s.sv(ENTER, "ps", "gun", BOX)
+    s.sv(ENTER, "ps", "part", 0, BOX)
+    for k in range(30):
+        s.sv(ENTER + 2 + k, "ps", "gunframe", k % 4)
+        te(s, ENTER + 2 + k, "BFG_LASER", 30, 60, 100, 220, 60, 100)
+    s.sv(ENTER + 15, "ps", "pm_flags", PMF_CHASECAM)
+    s.cl(150, "host_frameevents scene")
+    s.cl(200, "host_frameevents")
+    s.cl(300, "host_frameevents")
+    s.never.append("host_frameevents error")  # (a registrant's check that failed)
+    s.prints += [
+        events_line(50, 50, 50, KPF_ACTIVE | 16, 1, drawn=50),
+        *scene_entries_lines(chase=False),
+        events_line(100, 100, 100, KPF_ACTIVE | 16, 1, drawn=100),
+        *scene_entries_lines(chase=True),
+    ]
+    return s
+
+
+@scene
+def frame_events_scene_stereo() -> Scene:
+    """The scene's entries with cl_stereo on: the two eyes' scenes, built one after the other in each frame, have the
+    same entries by kind (host_frameevents scene counts the frames in which they do)."""
+    s = new(frame_events_scene_stereo, frames=200)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.sv(ENTER, "ps", "gun", BOX)
+    s.cl(20, "set cl_stereo 1")
+    s.cl(30, "host_frameevents scene")
+    s.cl(100, "host_frameevents")
+    s.never.append("host_frameevents error")
+    # (order a 0: this scene has no beam or casing, which the position check of the other scene needs)
+    s.prints.append("host_frameevents order a 0 b 1 eyes pairs 70 same 70")  # each of the 70 frames of the interval
+    return s
+
+
+@scene
+def frame_events_scene_unrecorded() -> Scene:
+    """A scene in which no module has a SceneAssembling or SceneAssembled call records no source of its entries: a
+    registrant of upstream's own (host_frameevents late) adds a module's registrant with a SceneAssembled call in a
+    scene's first event; in that scene it finds the entries with no kind, number, part or owner, and hides one, which
+    the renderer does not get; in the scenes after it finds them all."""
+    s = new(frame_events_scene_unrecorded, frames=200)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.cl(30, "host_frameevents late")
+    s.cl(100, "host_frameevents")
+    s.never.append("host_frameevents error")
+    s.prints.append(
+        "host_frameevents late scenes 70 first count 3 kinds 0 zero 3 later count 3 kinds 3 hidden 70 "
+        "rendered 70 wrong 0"
+    )
+    return s
+
+
+@scene
+def frame_events_hud() -> Scene:
+    """The client's HudDrawing event: the two observers of host_frameevents each draw a fill in it, B's before the
+    status display (which has a picture at the same place) and A's after it, though A is registered first. It is called
+    once for each frame that draws the game: also while the game is paused and with the console open over it; with
+    cl_stereo on, once for each eye. FrameDrawn, in the same intervals, comes once in each frame, with cl_stereo too."""
+    s = new(frame_events_hud, frames=520)
+    s.sv(ENTER, "cs", "statusbar", 0, "xl 4 yt 0 picn /pics/gen_icon.tga")
+    s.cl(30, "host_frameevents draw")
+    s.cl(100, "host_frameevents")
+    s.cl(110, "pause")
+    s.cl(111, "host_frameevents")
+    s.cl(160, "host_frameevents")
+    s.cl(170, "toggleconsole")
+    s.cl(171, "host_frameevents")
+    s.cl(220, "host_frameevents")
+    s.cl(230, "toggleconsole")
+    s.cl(232, "host_frameevents")
+    s.cl(280, "host_frameevents")
+    s.cl(290, "set cl_stereo 1")
+    s.cl(291, "host_frameevents")
+    s.cl(340, "host_frameevents")
+    s.cl(350, "pause")
+    s.cl(351, "host_frameevents")
+    s.cl(400, "host_frameevents")
+    s.cl(410, "set cl_stereo 0")
+    s.cl(411, "host_frameevents")
+    s.cl(460, "host_frameevents")
+    # one line for each print above: the interval since the print before it. The HUD is drawn in every frame (once
+    # for each eye with cl_stereo), the scenes in the frames not paused; closing the console unpauses a single-player
+    # game, so the game runs again for the stereo intervals
+    on, paused = KPF_ACTIVE, KPF_ACTIVE | KPF_PAUSED
+    s.prints += [
+        events_line(70, 70, 70, on, 1, drawn=70),
+        events_line(10, 10, 11, paused, 1, drawn=11),  # the pause comes in the 11th frame
+        events_line(0, 0, 49, paused, 1, drawn=49),  # paused: no scene, and the HUD is drawn
+        events_line(0, 0, 11, paused, 1, drawn=11),  # the console opens
+        events_line(0, 0, 49, paused, 1, drawn=49),  # the console over the paused game
+        events_line(2, 2, 12, paused, 1, drawn=12),  # the console closes, which unpauses the game
+        events_line(48, 48, 48, on, 1, drawn=48),
+        events_line(12, 12, 12, on, 1, drawn=11, eyes=1),  # cl_stereo 1 comes in the last frame: two scenes in it
+        events_line(98, 98, 98, on, 1, drawn=49, eyes=49),  # stereo: two scenes and two HUD calls a frame
+        events_line(20, 20, 22, paused, 1, drawn=11, eyes=11),  # paused in the 11th frame
+        events_line(0, 0, 98, paused, 1, drawn=49, eyes=49),  # stereo and paused: the HUD of both eyes, no scene
+        events_line(0, 0, 21, paused, 1, drawn=11, eyes=10),  # cl_stereo 0 comes in the 11th frame
+        events_line(0, 0, 49, paused, 1, drawn=49),
+    ]
+    return s
+
+
+@scene
+def casings_pause() -> Scene:
+    """The casings through a pause: the view weapon's eject events throw casings as in casings_eject; the game is paused
+    while they are in the air and cl_casinglist shows the same counts before and during the pause; after the pause
+    the ejections go on."""
+    s = new(casings_pause, frames=480)
+    s.home_files[BOX_FRAMES] = "event frame 0.5 eject\nevent frame 2.5 eject\n"
+    s.home_files[BOX_EJECT] = EJECT_FILE
+    s.cl(20, "set cl_casingseed 7")
+    s.sv(0, "model", BOX)
+    s.sv(ENTER, "ps", "gun", BOX)
+    s.sv(ENTER, "ps", "part", 0, BOX)
+    for k in range(40):
+        s.sv(ENTER + 2 + k, "ps", "gunframe", k % 4)
+    s.cl(300, "cl_casinglist")
+    s.cl(300, "pause")
+    s.cl(360, "cl_casinglist")
+    s.cl(361, "pause")
+    s.cl(430, "cl_casinglist")
+    held = [
+        f"{BOX_EJECT}: model {CUBE}, port 8 -4 0, 10 ejected, 10 live",
+        casing_counts(events=10, ejected=10, expired=0, impacts=11, rests=1),
+    ]
+    # after the pause the ejections go on (14 events, 7 casings gone); the counters line also shows the pause counted
+    # as 405 dropped steps of the casings' clock (a hitch)
+    s.prints += [
+        *held,
+        f"{BOX_EJECT}: model {CUBE}, port 8 -4 0, 14 ejected, 7 live",
+        casing_counts(events=14, ejected=14, expired=7, impacts=19, rests=2).replace(
+            "hitch steps dropped 0", "hitch steps dropped 405"
+        ),
+    ]
     return s
 
 

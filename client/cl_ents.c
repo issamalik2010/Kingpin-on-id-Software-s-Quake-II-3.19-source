@@ -268,7 +268,7 @@ void CL_AddProjectiles (void)
 		V_AddLight (pr->origin, 200, 1, 1, 0);
 
 		VectorCopy (pr->angles, ent.angles);
-		V_AddEntity (&ent);
+		V_AddEntity (&ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 	}
 }
 #endif
@@ -1792,7 +1792,7 @@ static player_state_t *CL_OldPlayerState (qboolean *teleported)
 }
 
 /* a model of an animated entity: the entity's request, if the model's own table agrees (CL_AnimPartHandle), else the plain frames */
-#define CL_ADD_ANIM_ENT()	do { ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; V_AddEntity (&ent); } while (0)
+#define CL_ADD_ANIM_ENT(part)	do { ent.anim = anim_handle ? (unsigned short)CL_AnimPartHandle (anim_handle, ent.model) : 0; V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, part); } while (0)
 
 /*
 ===============
@@ -1819,8 +1819,6 @@ void CL_AddPacketEntities (frame_t *frame)
 	vec3_t				vel, tmp, f, u, rt, v;
 	int pt1;
 	int					anim_handle;
-
-	CL_CasingsHideBegin ();
 
 	// bonus items rotate at a fixed rate
 	spin = cl.time/10;
@@ -2233,7 +2231,7 @@ void CL_AddPacketEntities (frame_t *frame)
 						ent.invisible_objects = s1->model_parts[j].invisible_objects;
 					else
 						ent.invisible_objects = 0;
-					CL_ADD_ANIM_ENT ();
+					CL_ADD_ANIM_ENT (j);
 					j++;
 					if (j >= 3 && s1->model_parts[3].modelindex != 255 && s1->model_parts[0].invisible_objects)
 						break;
@@ -2257,7 +2255,7 @@ void CL_AddPacketEntities (frame_t *frame)
 						if (!ent.model)
 							ent.model = cl.baseclientinfo.weaponmodel[0];
 					}
-					CL_ADD_ANIM_ENT ();
+					CL_ADD_ANIM_ENT (KP_SCENE_PART_WEAPON);
 				}
 
 				// RAFAEL: the money bag some players carry on their back
@@ -2280,7 +2278,7 @@ void CL_AddPacketEntities (frame_t *frame)
 					VectorAdd (ent.oldorigin, v, ent.oldorigin);
 					ent.angles[0] += 30;
 					ent.anim = 0;
-					V_AddEntity (&ent);
+					V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, KP_SCENE_PART_ATTACHED);
 					ent.angles[0] -= 30;
 					VectorSubtract (ent.origin, v, ent.origin);
 					VectorSubtract (ent.oldorigin, v, ent.oldorigin);
@@ -2321,7 +2319,7 @@ void CL_AddPacketEntities (frame_t *frame)
 //pmm
 
 		// add to refresh list
-		CL_ADD_ANIM_ENT ();
+		CL_ADD_ANIM_ENT (KP_SCENE_PART_WHOLE);
 			if (s1->num_parts && s1->modelindex != 255)
 			{
 				for (j=0 ; j<MAX_MODEL_PARTS ; j++)
@@ -2332,7 +2330,7 @@ void CL_AddPacketEntities (frame_t *frame)
 						CL_SetEntityModel (&ent, s1->model_parts[j].modelindex);
 						memcpy (ent.skinnum_parts, s1->model_parts[j].skinnum, 8);
 						ent.has_parts = 1;
-						CL_ADD_ANIM_ENT ();
+						CL_ADD_ANIM_ENT (j);
 					}
 				}
 			}
@@ -2342,7 +2340,7 @@ void CL_AddPacketEntities (frame_t *frame)
 		{
 			ent.flags = renderfx | RF_TRANSLUCENT;
 			ent.alpha = 0.30;
-			V_AddEntity (&ent);
+			V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, KP_SCENE_PART_SHELL);
 		}
 
 		ent.skin = NULL;		// never use a custom skin on others
@@ -2359,7 +2357,7 @@ void CL_AddPacketEntities (frame_t *frame)
 			ent.flags |= (RF_TRANSLUCENT | RF_SHELL_GREEN);
 			ent.alpha = 0.30;
 			ent.anim = 0;
-			V_AddEntity (&ent);
+			V_AddEntity (&ent, KP_SCENE_SERVER, s1->number, KP_SCENE_PART_ATTACHED);
 		}
 
 		// add automatic particle trails
@@ -2534,7 +2532,7 @@ void CL_AddViewWeapon (player_state_t *ps, player_state_t *ops)
 			memcpy (gun.skinnum_parts, ps->model_parts[i].skinnum, MAX_MODELPART_OBJECTS);
 			gun.has_parts = 1;
 			if (cl_gunalpha->value > 0)		// 0 and below: the weapon is not drawn
-				V_AddEntity (&gun);
+				V_AddEntity (&gun, KP_SCENE_VIEWWEAPON, 0, i);
 }
 	}
 }
@@ -2917,6 +2915,7 @@ void CL_AddEntities (void)
 //	CL_AddDLights ();
 //	CL_AddLightStyles ();
 
+	V_SceneAssembling ();
 	CL_AddPacketEntities (&cl.frame);
 	CL_AddTEnts ();
 	CL_AddParticles ();

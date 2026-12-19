@@ -336,8 +336,8 @@ static void Scene_Set (int argc, char **argv)
 	else if (!strcmp (field, "skin") && argc == 6)
 		s->skinnum = Scene_Int (argv[5], 0, 255);
 	else if (!strcmp (field, "effects") && argc == 6)
-		s->effects = Scene_Flags (argv[5], EF_ROTATE | EF_COLOR_SHELL | EF_ANIM01 | EF_ANIM23 | EF_ANIM_ALL
-			| EF_ANIM_ALLFAST);
+		s->effects = Scene_Flags (argv[5], EF_ROTATE | EF_POWERSCREEN | EF_COLOR_SHELL | EF_ANIM01 | EF_ANIM23
+			| EF_ANIM_ALL | EF_ANIM_ALLFAST);
 	else if (!strcmp (field, "renderfx") && argc == 6)
 		s->renderfx = Scene_Flags (argv[5], RF_MINLIGHT | RF_FULLBRIGHT | RF_TRANSLUCENT | RF_GLOW | RF_SHELL_RED
 			| RF_SHELL_GREEN | RF_SHELL_BLUE);

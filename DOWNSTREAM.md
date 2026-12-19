@@ -32,8 +32,12 @@ that carries the build entry.
 
 A module's engine part includes `client/client.h`, which includes the header of every point the engine offers, and tests the points' `KP_HAVE_` macros there; it does not include a point's header directly (KP-RFC 0001 section 4.4).
 
-None offered yet. Each point, once offered, is listed here with its public header, whose comment is its contract
-(KP-RFC 0001 sections 7.2 and 7.3), and its `KP_HAVE_` macro (section 4.4).
+Each point, once offered, is listed here with its public header, whose comment is its contract (KP-RFC 0001 sections
+7.2 and 7.3), and its `KP_HAVE_` macro (section 4.4).
+
+| Extension point | Header | Macro | What it is for |
+|---|---|---|---|
+| Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to, read, change and hide the scene's entries, to draw in two dimensions, to do its own work once a frame. |
 
 ### Agreed, not yet offered
 
@@ -41,23 +45,6 @@ What upstream and downstreams have agreed for the initial points before their he
 Upstream changes an entry only with an entry in the change section below. When a point is offered, its header carries
 the agreement and the entry here is removed. The fourth initial point, asset sources, is specified in KP-RFC 0001
 section 11.
-
-**Frame events** (`KP_HAVE_FRAME_EVENTS`). A module registers to be called at four moments of the client's frame.
-
-- `SceneAssembling`: after the scene of the frame is cleared and before the client adds its entities, particles and
-  lights, so that the module adds its own.
-- `SceneAssembled`: once the client's entities are in the scene and before the scene is sorted and rendered, so that
-  the module inspects, changes or adds entries.
-- `HudDrawing`: after the view is drawn and before the console and the menus, so that the module draws in two
-  dimensions through the renderer tables. A registrant gives, as an argument of its registration, whether it is
-  called before the client's own status display, which then draws over it, or after it.
-- `FrameDrawn`: once in every client frame, after the frame is drawn and before the sound is mixed, also when no game
-  is shown.
-
-`SceneAssembling` and `SceneAssembled` come once for each scene the client builds: none while a game is paused, two in
-a stereo frame. `HudDrawing` comes each time the view is drawn, a paused game included. A frame event is a
-notification: the registrant cannot stop the frame or other registrants, and none ends by the error routine's jump.
-The entities of the scene came from a server. All calls are on the main thread.
 
 **Screen layers** (`KP_HAVE_SCREEN_LAYERS`). A module registers a layer on the engine's menu stack, the same stack
 upstream's own menus use.
@@ -145,3 +132,9 @@ Interface number 1. The build entry (`KP_DOWNSTREAM_DIRS`, `kp-downstream.cmake`
 `Com_Printf`, `Cvar_Get` (with `CVAR_ARCHIVE`, `CVAR_USERINFO`, `CVAR_SERVERINFO`, `CVAR_NOSET`), `Cmd_AddCommand`,
 `Cmd_RemoveCommand`, `xcommand_t`, `Cmd_Argc`, `Cmd_Argv`, `Cmd_Args`, the `K_` key numbers, `re`,`Cbuf_AddText`, `Cmd_FromServer`, `Cvar_FindVar` with `cvar_t` (`string`, `value`), `Key_KeynumToString`,
 `Key_StringToKeynum`.
+
+Provisional: frame events (`client/kpframe.h`, `KP_HAVE_FRAME_EVENTS`); the header adds one exception to the agreed text: SceneAssembling and SceneAssembled come
+none while a game is paused, except the one rebuild a video change forces. It also offers
+`KP_SceneEntityCount`, `KP_SceneEntity` and `KP_SceneEntityHide` (read, change and hide the scene's entries, with the
+info record `kpsceneentity_t` and `KPSCENEENTITY_INIT`, and `KP_SCENE_*` and `KP_SCENE_PART_*` for what an entry is),
+and `playernum` at the end of `kpframe_t` (in SceneAssembling, SceneAssembled and HudDrawing).
