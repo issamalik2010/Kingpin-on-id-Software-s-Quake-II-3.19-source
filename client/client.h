@@ -21,6 +21,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 //define	PARANOID			// speed sapping error checking
 
+#ifndef CLIENT_CLIENT_H
+#define CLIENT_CLIENT_H
+
 #include <math.h>
 #include <string.h>
 #include <stdarg.h>
@@ -608,6 +611,8 @@ void CL_AddCasings (void);				// after the fovs are known, last in the entity li
 //
 // cl_main
 //
+// Source-stable (DOWNSTREAM.md): a module reads re and calls a slot only within re.size and when not NULL (every
+// slot is NULL with no renderer loaded); it never writes to it or keeps a slot across a renderer load.
 extern	refexport_t	re;		// interface to refresh .dll
 
 void CL_Init (void);
@@ -696,7 +701,8 @@ qboolean CL_InputIdle (void);			// nothing to tell the server: no movement, turn
 extern	int		in_moveleft_down, in_moveright_down;	// 0/1 copies of the move left / move right button state
 void CL_ViewDrag (qboolean down);	// cl_ents.c, from Key_Event: the left mouse button went down / up (turns a demo's view by hand)
 qboolean CL_ViewDragging (void);
-char *Key_KeynumToString (int keynum);
+char *Key_KeynumToString (int keynum);	// source-stable (DOWNSTREAM.md): a key's name; one character is in a static buffer
+int Key_StringToKeynum (char *str);		// source-stable (DOWNSTREAM.md): a name's key number, -1 for none
 
 //
 // cl_demo.c
@@ -877,3 +883,5 @@ void CL_WorldView (cl_world_t *w);
 trace_t CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end);
 trace_t CL_TraceThroughAlpha (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int mask, int ignore);
 int CL_PMpointcontents (vec3_t point);
+
+#endif // CLIENT_CLIENT_H

@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 // qcommon.h -- definitions common between client and server, but not game.dll
 
+#ifndef QCOMMON_QCOMMON_H
+#define QCOMMON_QCOMMON_H
+
 #include "../game/q_shared.h"
 #include "kplog.h"
 
@@ -390,6 +393,7 @@ void Cbuf_Init (void);
 void Cbuf_AddText (char *text);
 // as new commands are generated from the console or keybindings,
 // the text is added to the end of the command buffer.
+// Source-stable (DOWNSTREAM.md). Text added while a line of server text runs is server text too.
 
 void Cbuf_AddServerText (char *text);
 // the same for text the server sent (svc_stufftext): it executes as server text, and Cmd_LocalOnly refuses it some
@@ -403,7 +407,8 @@ void Cbuf_AddLocalText (char *text);
 // as the player's text even when server text adds it.
 
 qboolean Cmd_FromServer (void);
-// true while a line of server text runs
+// true while a line of server text runs: what it runs or queues (an alias, an exec, added text) counts too.
+// Source-stable (DOWNSTREAM.md): a command only the player may use asks it each time it is called.
 
 void Cmd_PrintableText (char *dst, int size, const char *src);
 // src into dst (size characters) without its control characters, cut to fit
@@ -453,6 +458,8 @@ then searches for a command or variable that matches the first token.
 
 */
 
+// Source-stable (DOWNSTREAM.md): xcommand_t, Cmd_AddCommand and Cmd_RemoveCommand. The name is not copied and must stay
+// valid until the command is removed; a name in use is refused with a warning; a module removes only its own commands.
 typedef void (*xcommand_t) (void);
 
 void	Cmd_Init (void);
@@ -472,6 +479,7 @@ char 	*Cmd_CompleteCommand (char *partial);
 // attempts to match a partial command for automatic command line completion
 // returns NULL if nothing fits
 
+// Source-stable (DOWNSTREAM.md): Cmd_Argc, Cmd_Argv and Cmd_Args, read only, valid until the command returns.
 int		Cmd_Argc (void);
 char	*Cmd_Argv (int arg);
 char	*Cmd_Args (void);
@@ -516,8 +524,10 @@ interface from being ambiguous.
 
 extern	cvar_t	*cvar_vars;
 
+// Source-stable (DOWNSTREAM.md), with CVAR_ARCHIVE, CVAR_USERINFO, CVAR_SERVERINFO and CVAR_NOSET (not CVAR_LATCH):
+// an existing variable keeps its value and gains the flags; NULL for a refused info name or value.
 cvar_t *Cvar_Get (char *var_name, char *value, int flags);
-cvar_t *Cvar_FindVar (char *var_name);	// was file-static
+cvar_t *Cvar_FindVar (char *var_name);	// source-stable (DOWNSTREAM.md): the variable of that name, NULL when none
 // creates the variable if it doesn't exist, or returns the existing one
 // if it exists, the value will not be changed, but flags will be ORed in
 // that allows variables to be unarchived without needing bitflags
@@ -836,6 +846,8 @@ MISC
 
 void		Com_BeginRedirect (int target, char *buffer, int buffersize, void (*flush));
 void		Com_EndRedirect (void);
+// Source-stable (DOWNSTREAM.md): prints text once, cut at 4095 characters; its level, colour and destination are not
+// promised. It may be a macro (KPLOG_AREA, below): a module neither takes its address nor defines KPLOG_AREA.
 void 		Com_Printf (char *fmt, ...) KP_PRINTF (1, 2);
 void 		Com_DPrintf (char *fmt, ...) KP_PRINTF (1, 2);
 void		Com_PrintfEx (int area, int level, int flags, char *fmt, ...) KP_PRINTF (4, 5);	// a print with its log area and level (kplog.h)
@@ -862,6 +874,16 @@ void		Perf_Init (void);
 void		Perf_Reset (void);				// a fresh window (cl_view.c after a map load)
 void		Perf_FrameStart (void);
 void		Perf_FrameParts (double sv, double cl);
+
+// the engine parts of the downstream modules (kpmodule.c; kpmodule.h for what each call is for)
+void		KP_ModulesStartup (void);
+void		KP_ModulesShutdown (void);
+void		KP_ModulesDefaults (void);
+void		KP_ModulesRendererLoaded (void);
+void		KP_ModulesGameFolderChanged (void);
+void		KP_ModulesMapRegistering (void);
+int			KP_ModuleCalling (void);						// for upstream's extension points, not for modules
+void		KP_ModulesAddDetach (void (*remove) (int module));
 extern double	perf_real_ms, perf_clock_ms;	// cl_main.c, frames of a running game at the real clock: their time by the performance counter, and by the client's clock
 extern double	perf_cmd_real_ms, perf_cmd_ms;	// the same for the frames that send commands, and the time the commands cover
 void		Perf_Present (double ms);		// the screen's buffer swap is over (cl_scrn.c); ms: a performance counter time
@@ -887,6 +909,7 @@ void 		Com_Quit (void);
 int			Com_ServerState (void);		// this should have just been a cvar...
 int			Com_VersionNumber (void);	// major * 100 + minor of KP_RELEASE: 122 for "1.22.x"
 const char	*Com_VersionString (void);	// the same as text: "1.22"
+const char	*Com_ReleaseText (void);		// KP_RELEASE, with a downstream build's version suffix (kpidentity.h)
 void		Com_SetServerState (int state);
 
 unsigned	Com_BlockChecksum (void *buffer, int length);
@@ -983,6 +1006,7 @@ CLIENT / SERVER SYSTEMS
 void CL_Init (void);
 void CL_WriteConfiguration (void);	// config.cfg of the game directory the game started with
 void CL_GamedirChange (void);		// before FS_SetGamedir changes the search path
+void CL_GamedirChanged (void);		// after it has: frees the images
 void CL_Drop (void);
 void CL_Shutdown (void);
 void CL_Frame (int msec);
@@ -1039,3 +1063,4 @@ void		SV_DemoRewindEnd (void);
 void		SV_DemoRestart (void);
 void		SV_SendClientMessages (void);
 
+#endif // QCOMMON_QCOMMON_H

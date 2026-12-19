@@ -19,6 +19,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // input.h -- external (non-keyboard) input devices
 
+#ifndef CLIENT_INPUT_H
+#define CLIENT_INPUT_H
+
 void IN_Init (void);
 
 void IN_Shutdown (void);
@@ -56,3 +59,5 @@ void IN_JoyMove (usercmd_t *cmd);
 
 extern	qboolean	mlooking, mouseactive, mouseinitialized;
 extern	cvar_t		*in_joystick, *m_interpolate;
+
+#endif // CLIENT_INPUT_H
