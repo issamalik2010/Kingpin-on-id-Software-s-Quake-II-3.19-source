@@ -19,7 +19,7 @@ See the GNU General Public License for more details.
  */
 #include "qcommon/qcommon.h"
 #include "qcommon/kpmodule.h"
-#include "client/kpframe.h"
+#include "client/client.h"	// every point the engine offers, with its KP_HAVE_ macro (KP-RFC 0001 section 4.4)
 
 #ifdef KP_HAVE_FRAME_EVENTS
 // does nothing: the test looks at the registration
