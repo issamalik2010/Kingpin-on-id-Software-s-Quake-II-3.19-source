@@ -534,6 +534,52 @@ static void test_nested_event (void)
 	KP_FrameEventsRemove (h2);
 }
 
+static int	calling_seen[4], calling_upstream_seen[4], calling_nested;
+
+// notes the calling registration (slot given by the user pointer), and from the first fires a nested event
+static void Note_Calling (void *user, const kpframe_t *frame)
+{
+	int		slot = *(int *)user;
+
+	calling_seen[slot] = KP_FrameEventsCalling (&calling_upstream_seen[slot]);
+	if (slot == 0 && !calling_nested++)
+	{
+		int		inner;
+
+		KP_FrameEventsFire (KP_HUDDRAWING_BEFORESTATUS, frame, NULL);
+		TEST_CHECK (KP_FrameEventsCalling (&inner) == calling_seen[0] && inner == calling_upstream_seen[0]);
+	}
+}
+
+// the handle of the registration being called, and whether it is upstream's: none outside a call, restored after a
+// nested event
+static void test_calling (void)
+{
+	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembled = Note_Calling, .HudDrawing = Note_Calling };
+	kpframe_t	f;
+	int		slots[3] = { 0, 1, 2 };
+	int		h[3], upstream = 1;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	calling_nested = 0;
+	memset (calling_seen, 0, sizeof(calling_seen));
+	e.HudDrawing = NULL;
+	h[0] = KP_FrameEventsAddUpstream (&e, &slots[0]);
+	e.HudDrawing = Note_Calling;
+	h[1] = KP_FrameEventsAdd (&e, &slots[1]);
+	h[2] = KP_FrameEventsAdd (&e, &slots[2]);
+	TEST_CHECK (KP_FrameEventsCalling (&upstream) == 0 && upstream == 0);
+	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
+	TEST_CHECK (calling_seen[0] == h[0] && calling_upstream_seen[0] == 1);
+	TEST_CHECK (calling_seen[1] == h[1] && calling_upstream_seen[1] == 0);
+	TEST_CHECK (calling_seen[2] == h[2] && calling_upstream_seen[2] == 0);
+	TEST_CHECK (calling_nested == 1);
+	TEST_CHECK (KP_FrameEventsCalling (&upstream) == 0 && upstream == 0);
+	KP_FrameEventsRemove (h[1]);
+	KP_FrameEventsRemove (h[2]);
+}
+
 static jmp_buf	jump;
 
 static void Jump (void *user, const kpframe_t *frame)
@@ -749,6 +795,7 @@ TEST_LIST = {
 	{ "handles_not_reused", test_handles_not_reused },
 	{ "in_scene", test_in_scene },
 	{ "nested_event", test_nested_event },
+	{ "calling", test_calling },
 	{ "reset_after_jump", test_reset_after_jump },
 	{ "hud_sides", test_hud_sides },
 	{ "after_call", test_after_call },

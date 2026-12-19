@@ -53,6 +53,13 @@ dlight_t	r_dlights[MAX_DLIGHTS];
 int			r_numentities;
 entity_t	r_entities[MAX_ENTITIES];
 
+// where each entry of r_entities came from, in the same order
+typedef struct
+{
+	int		number, kind, part, owner;
+} sceneentrysource_t;
+static sceneentrysource_t	r_entity_sources[MAX_ENTITIES];
+
 int			r_numparticles;
 particle_t	r_particles[MAX_PARTICLES];
 
@@ -93,17 +100,36 @@ V_AddEntity
 
 =====================
 */
-void V_AddEntity (entity_t *ent)
+static void V_RecordSource (int number, int kind, int part, int owner)
+{
+	sceneentrysource_t	*src = &r_entity_sources[r_numentities];
+
+	src->number = number;
+	src->kind = kind;
+	src->part = part;
+	src->owner = owner;
+}
+
+void V_AddEntity (entity_t *ent, int kind, int number, int part)
 {
 	if (r_numentities >= MAX_ENTITIES)
 		return;
+	V_RecordSource (number, kind, part, 0);
 	r_entities[r_numentities++] = *ent;
 }
 
+// upstream's registrants (the casings) add the client's own entries, a module's are its own
 int KP_SceneAddEntity (const entity_t *ent)
 {
+	int		upstream;
+	int		handle = KP_FrameEventsCalling (&upstream);
+
 	if (!ent || !KP_FrameEventsInScene () || r_numentities >= MAX_ENTITIES)
 		return 0;
+	if (upstream)
+		V_RecordSource (0, KP_SCENE_LOCAL, KP_SCENE_PART_WHOLE, 0);
+	else
+		V_RecordSource (0, KP_SCENE_MODULE, KP_SCENE_PART_WHOLE, handle);
 	r_entities[r_numentities] = *ent;
 	r_entities[r_numentities].anim = 0;
 	r_entities[r_numentities].drawn = 0;

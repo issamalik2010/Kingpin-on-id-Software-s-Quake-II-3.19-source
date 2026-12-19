@@ -154,6 +154,10 @@ int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and Scen
 // the client's side: upstream's own registrants (up to 4, apart from the modules' 16, so a full table of modules cannot
 // refuse them); the same as KP_FrameEventsAdd, and called before the modules' at each event. Refused, with one line
 // printed and 0 returned, inside a module's call, so that a module cannot take upstream's places.
+// the registration being called: its handle, and in *upstream whether it is upstream's own; 0 and 0 outside a call.
+// Inside an event fired from a call, the inner call's values, and the outer's again once it has returned.
+int		KP_FrameEventsCalling (int *upstream);
+
 int		KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user);
 
 // the client's side: the moments that fire the events (cl_view.c, cl_scrn.c); not for modules. HudDrawing is two

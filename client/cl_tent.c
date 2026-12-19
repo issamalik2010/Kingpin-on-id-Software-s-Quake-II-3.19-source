@@ -1398,7 +1398,7 @@ void CL_AddBeams (void)
 			ent.angles[0] = pitch;
 			ent.angles[1] = yaw;
 			ent.angles[2] = Q_rand()%360;
-			V_AddEntity (&ent);
+			V_AddEntity (&ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 
 			for (j=0 ; j<3 ; j++)
 				org[j] += dist[j]*30;
@@ -1577,7 +1577,7 @@ void CL_AddExplosions (void)
 			ex->lasttime = cl.time;
 			ent->backlerp = 1.0 - cl.lerpfrac;
 
-		V_AddEntity (ent);
+		V_AddEntity (ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 	}
 }
 }
@@ -1629,7 +1629,7 @@ static void CL_AddRails (void)
 			ent.skinnum = CL_TrailColor (r->color, 1);
 			ent.alpha = v > 0.2f ? 1.2f * (1 - v) : 1;
 			ent.scale = v > 0.7f ? 2.5f * (1 + 3 * (v - 0.7f)) : 2.5f;
-			V_AddEntity (&ent);
+			V_AddEntity (&ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 		}
 
 		if (!hit)
@@ -1644,7 +1644,7 @@ static void CL_AddRails (void)
 		ent.skinnum = CL_TrailColor (r->color, f);
 		ent.alpha = t < 0.06f ? 1 : 1.05f - t;
 		ent.scale = 2 * (t < 0.06f ? 1 + 30 * t : 2.8f - 2 * t);
-		V_AddEntity (&ent);
+		V_AddEntity (&ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 
 		if (age < RAIL_LIGHT_LIFE)
 			V_AddLight (r->end, v < 0.2f ? 80 : 80 * (1.225f - 1.125f * v), r->color[0], r->color[1], r->color[2]);
@@ -1664,7 +1664,7 @@ void CL_AddLasers (void)
 	for (i=0, l=cl_lasers ; i< MAX_LASERS ; i++, l++)
 	{
 		if (l->endtime >= cl.time)
-			V_AddEntity (&l->ent);
+			V_AddEntity (&l->ent, KP_SCENE_LOCAL, 0, KP_SCENE_PART_WHOLE);
 	}
 
 	CL_AddRails ();

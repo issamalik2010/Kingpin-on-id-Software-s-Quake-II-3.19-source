@@ -45,6 +45,8 @@ static registrant_t	upstream_regs[MAX_UPSTREAM], module_regs[MAX_REGISTRANTS];
 static regtable_t	tables[2] = { { upstream_regs, MAX_UPSTREAM }, { module_regs, MAX_REGISTRANTS } };
 static int			last_handle;	// handles are never reused, in either table
 static int			running;		// the event being called + 1, 0 when none
+static int			calling;		// the handle of the registrant being called, 0 when none
+static int			calling_upstream;	// it is upstream's
 static int			detach_added;	// KP_ModulesAddDetach has been called
 
 // removes a registrant: not called again, and no longer counted
@@ -181,7 +183,7 @@ void KP_FrameEventsRemove (int handle)
 
 void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*after_call) (void))
 {
-	int		i, t, n[2], outer;
+	int		i, t, n[2], outer, outer_calling, outer_upstream;
 
 	if (!KP_FrameEventsHas (event))
 		return;
@@ -189,6 +191,8 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*af
 	n[0] = tables[0].num;
 	n[1] = tables[1].num;
 	outer = running;	// an event fired from inside a registrant returns to the one that called it
+	outer_calling = calling;
+	outer_upstream = calling_upstream;
 	running = event + 1;
 	for (t = 0; t < 2; t++)
 	{
@@ -198,7 +202,11 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*af
 		{
 			if (reg[i].handle && reg[i].call[event])
 			{
+				calling = reg[i].handle;
+				calling_upstream = t == 0;
 				reg[i].call[event] (reg[i].user, frame);
+				calling = outer_calling;
+				calling_upstream = outer_upstream;
 				if (after_call)
 					after_call ();
 			}
@@ -212,6 +220,12 @@ int KP_FrameEventsHas (kpframeevent_t event)
 	return tables[0].live[event] + tables[1].live[event] > 0;
 }
 
+int KP_FrameEventsCalling (int *upstream)
+{
+	*upstream = calling_upstream;
+	return calling;
+}
+
 int KP_FrameEventsInScene (void)
 {
 	return running == KP_SCENEASSEMBLING + 1 || running == KP_SCENEASSEMBLED + 1;
@@ -220,4 +234,6 @@ int KP_FrameEventsInScene (void)
 void KP_FrameEventsReset (void)
 {
 	running = 0;
+	calling = 0;
+	calling_upstream = 0;
 }
