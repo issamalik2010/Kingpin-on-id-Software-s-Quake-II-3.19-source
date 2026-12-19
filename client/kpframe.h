@@ -59,8 +59,9 @@ See the GNU General Public License for more details.
  * What upstream keeps for itself while the events are in use: its own registrants, called first; the client's own
  * entities, particles and lights, added between SceneAssembling and SceneAssembled; the scene list's limit
  * (MAX_ENTITIES entities, KP_SceneAddEntity refuses one more) and its sort, count and render after SceneAssembled; the
- * client's status display (status bar, layout, inventory), drawn between the two sides of HudDrawing; and the net icon,
- * the centre print and the crosshair name, drawn after the second side.
+ * client's status display (status bar, layout, inventory), drawn between the two sides of HudDrawing; and, drawn after
+ * the second side, in this order: the net icon, the centre print, the crosshair name, the debug graphs, the pause
+ * picture, the FPS counter, the console, the menus and the loading picture.
  * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their
  * state is in place.
  * Threads: the main thread only.
