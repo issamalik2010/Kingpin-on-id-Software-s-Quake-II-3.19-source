@@ -72,6 +72,7 @@ void	Host_FrameEventsInit (void);	// frameevents.c: the command host_frameevents
 // ref_null.c: the null renderer; the cvars null_digest and null_trace name the files it writes each frame's section
 // hashes and its sections in full to
 int			GetRefAPIEx (const struct refimport_s *ri, struct refexport_s *re);
+float		Null_Scale2D (void);	// the scale the client last gave Set2DScale
 const char	*Null_FrameDigest (void);	// " <section>=<hash>..." of the frame drawn since the last call, or NULL
 
 // clrec.c: the client-state log

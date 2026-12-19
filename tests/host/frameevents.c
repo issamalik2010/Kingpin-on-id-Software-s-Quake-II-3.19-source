@@ -127,7 +127,8 @@ static void HudDrawing_B (void *user, const kpframe_t *frame)
 	if (drawing)
 	{
 		re.DrawFill (0, 0, 8, 8, 1);
-		// the client sets the HUD's scale again, so A's fill after the status display is drawn at the HUD's
+		// the client sets the HUD's scale again after this call: A's fill after the status display is drawn at the HUD's,
+		// which A checks
 		if (re.Set2DScale)
 			re.Set2DScale (3);
 	}
@@ -172,7 +173,12 @@ static void HudDrawing_A (void *user, const kpframe_t *frame)
 	b_hud = 0;
 	count_a.hud++;
 	if (drawing)
+	{
+		// B changed the 2D scale: the client set the HUD's again after B's call
+		if (Null_Scale2D () != frame->hud_scale)
+			Fail ("a HudDrawing registrant's 2D scale change reached the next registrant");
 		re.DrawFill (8, 0, 8, 8, 2);
+	}
 }
 
 static void SceneAssembling_A (void *user, const kpframe_t *frame)

@@ -553,8 +553,16 @@ static void Null_AddFogBrush (void *pos, float f)
 	RR_Printf (&sections[SEC_CALLS], "AddFogBrush %.9g,%.9g,%.9g %.9g\n", v[0], v[1], v[2], f);
 }
 
+static float	scale_2d;
+
+float Null_Scale2D (void)
+{
+	return scale_2d;
+}
+
 static void Null_Set2DScale (float s)
 {
+	scale_2d = s;
 	RR_Printf (&sections[SEC_2D], "Set2DScale %.9g\n", s);
 }
 
