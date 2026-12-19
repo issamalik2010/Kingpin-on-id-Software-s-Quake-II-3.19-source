@@ -84,6 +84,7 @@ static void CL_DemoRewind (int back)
 	CL_ClearTEnts ();
 	CL_CasingsRemove ();
 	cls.epoch++;
+	cl.force_refdef = true;	// a paused view is built again from the frame rewound to
 	CL_FlamesClear ();
 	CL_ViewEaseClear ();
 	Con_ClearNotify ();
