@@ -668,6 +668,49 @@ static void test_hudside_refused (void)
 	KP_FrameEventsRemove (h);
 }
 
+static void Remove_Self_Count (void *user, const kpframe_t *frame)
+{
+	KP_FrameEventsRemove (self_handle);
+}
+
+// the counts behind KP_FrameEventsHas stay right through add, removal (during an event too), detach and compaction
+static void test_has_counts (void)
+{
+	kpframeevents_t	only_draw = { KPFRAMEEVENTS_INIT, .FrameDrawn = Remove_Self_Count };
+	kpframe_t	f;
+	int		h[3], i, hd;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	Add_Upstream (3);
+	fake_module_calling = 1;
+	h[0] = Add_Letter (0);
+	h[1] = Add_Letter_After (1);
+	fake_module_calling = 0;
+	h[2] = Add_Letter (2);
+	fake_module_calling = -1;
+	TEST_CHECK (KP_FrameEventsHas (KP_HUDDRAWING_AFTERSTATUS));
+	KP_FrameEventsRemove (h[1]);
+	KP_FrameEventsRemove (h[1]);			// twice: counted once
+	TEST_CHECK (!KP_FrameEventsHas (KP_HUDDRAWING_AFTERSTATUS));
+	fake_detach (1);						// h[0] goes; h[1] already had
+	KP_FrameEventsRemove (h[0]);
+	TEST_CHECK (KP_FrameEventsHas (KP_HUDDRAWING_BEFORESTATUS));	// h[2] and upstream's
+	KP_FrameEventsRemove (h[2]);
+	for (i = 0; i < KP_NUMFRAMEEVENTS; i++)
+		TEST_CHECK (KP_FrameEventsHas (i) == (i != KP_HUDDRAWING_AFTERSTATUS));	// upstream's stays
+	// removed during its own event: no longer counted at once, and the table compacts on the next addition
+	hd = self_handle = KP_FrameEventsAdd (&only_draw, NULL);
+	TEST_CHECK (hd > 0);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "d"));
+	KP_FrameEventsRemove (hd);
+	h[0] = Add_Letter (0);
+	KP_FrameEventsRemove (h[0]);
+	for (i = 0; i < KP_NUMFRAMEEVENTS; i++)
+		TEST_CHECK (KP_FrameEventsHas (i) == (i != KP_HUDDRAWING_AFTERSTATUS));
+}
+
 static void test_has (void)
 {
 	kpframeevent_t	ev;
@@ -707,5 +750,6 @@ TEST_LIST = {
 	{ "size_before_framedrawn", test_size_before_framedrawn },
 	{ "hudside_refused", test_hudside_refused },
 	{ "has", test_has },
+	{ "has_counts", test_has_counts },
 	{ NULL, NULL }
 };

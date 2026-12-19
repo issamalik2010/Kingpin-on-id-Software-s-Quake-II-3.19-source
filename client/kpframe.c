@@ -36,6 +36,7 @@ typedef struct
 	registrant_t	*reg;
 	int				max;
 	int				num;
+	int				live[KP_NUMFRAMEEVENTS];	// the registrants with a call for the event that are not removed
 } regtable_t;
 
 static registrant_t	upstream_regs[MAX_UPSTREAM], module_regs[MAX_REGISTRANTS];
@@ -44,7 +45,20 @@ static int			last_handle;	// handles are never reused, in either table
 static int			running;		// the event being called + 1, 0 when none
 static int			detach_added;	// KP_ModulesAddDetach has been called
 
-// drops the removed entries, keeping the order
+// removes a registrant: not called again, and no longer counted
+static void Drop (regtable_t *t, registrant_t *r)
+{
+	int		event;
+
+	for (event = 0; event < KP_NUMFRAMEEVENTS; event++)
+	{
+		if (r->call[event])
+			t->live[event]--;
+	}
+	r->handle = 0;
+}
+
+// drops the removed entries (already out of the counts), keeping the order
 static void Compact (regtable_t *t)
 {
 	int		i, n;
@@ -67,8 +81,8 @@ static void RemoveModule (int module)
 
 	for (i = 0; i < tables[1].num; i++)
 	{
-		if (tables[1].reg[i].module == module)
-			tables[1].reg[i].handle = 0;
+		if (tables[1].reg[i].handle && tables[1].reg[i].module == module)
+			Drop (&tables[1], &tables[1].reg[i]);
 	}
 }
 
@@ -76,7 +90,7 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 {
 	registrant_t	*r;
 	void	(*hud) (void *, const kpframe_t *);
-	int		side;
+	int		side, ev;
 
 	if (events->size < (int)CALL_END (SceneAssembling) || events->size > (int)sizeof (*events))
 	{
@@ -113,6 +127,11 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 	r->user = user;
 	r->module = t == &tables[1] ? KP_ModuleCalling () : -1;	// upstream's own belong to no module
 	r->handle = ++last_handle;
+	for (ev = 0; ev < KP_NUMFRAMEEVENTS; ev++)
+	{
+		if (r->call[ev])
+			t->live[ev]++;
+	}
 	return r->handle;
 }
 
@@ -142,7 +161,7 @@ void KP_FrameEventsRemove (int handle)
 	{
 		if (tables[1].reg[i].handle == handle)
 		{
-			tables[1].reg[i].handle = 0;
+			Drop (&tables[1], &tables[1].reg[i]);
 			return;
 		}
 	}
@@ -152,6 +171,8 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*af
 {
 	int		i, t, n[2], outer;
 
+	if (!KP_FrameEventsHas (event))
+		return;
 	// a registrant added meanwhile is first called at the next event
 	n[0] = tables[0].num;
 	n[1] = tables[1].num;
@@ -176,17 +197,7 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*af
 
 int KP_FrameEventsHas (kpframeevent_t event)
 {
-	int		i, t;
-
-	for (t = 0; t < 2; t++)
-	{
-		for (i = 0; i < tables[t].num; i++)
-		{
-			if (tables[t].reg[i].handle && tables[t].reg[i].call[event])
-				return 1;
-		}
-	}
-	return 0;
+	return tables[0].live[event] + tables[1].live[event] > 0;
 }
 
 int KP_FrameEventsInScene (void)

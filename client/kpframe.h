@@ -82,8 +82,8 @@ See the GNU General Public License for more details.
  * removes the module's registrants that are left, so that a module need not remove them there. A registrant that
  * belongs to no module is removed only by KP_FrameEventsRemove.
  * Registrants stay across a renderer restart and a map change.
- * Cost when unused: one test of the table for each event; FrameDrawn and a side of HudDrawing with no registrant set
- * up nothing.
+ * Cost when unused: one test of a count for each event (the registrants, the modules' and upstream's, that have a call
+ * for it); FrameDrawn and a side of HudDrawing with no registrant set up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
  * Provisional: the declarations above the block marked internal can change with an entry in the change section of DOWNSTREAM.md and no transition
