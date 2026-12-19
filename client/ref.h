@@ -18,6 +18,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#ifndef CLIENT_REF_H
+#define CLIENT_REF_H
+
 #include "../qcommon/qcommon.h"
 #include "../ref_gl/ranim.h"
 
@@ -176,3 +179,5 @@ typedef struct
 // The interface tables (the original GetRefAPI: refexport_retail_t / refimport_retail_t; the extended GetRefAPIEx:
 // refexport_t / refimport_t, size-prefixed, append-only) are in ref_gl/ref_ex.h.
 #include "../ref_gl/ref_ex.h"
+
+#endif // CLIENT_REF_H

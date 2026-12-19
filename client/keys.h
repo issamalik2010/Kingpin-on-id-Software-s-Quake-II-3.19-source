@@ -22,6 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // these are the key numbers that should be passed to Key_Event
 // Source-stable (DOWNSTREAM.md): every K_ name with the value it has here; a printable key is its lower-case ASCII code
 //
+#ifndef CLIENT_KEYS_H
+#define CLIENT_KEYS_H
+
 #define	K_TAB			9
 #define	K_ENTER			13
 #define	K_ESCAPE		27
@@ -161,3 +164,4 @@ void Key_RestoreServerBindings (void);
 void Key_ClearStates (void);
 void Key_ClearTyping (void);	// console.c
 
+#endif // CLIENT_KEYS_H

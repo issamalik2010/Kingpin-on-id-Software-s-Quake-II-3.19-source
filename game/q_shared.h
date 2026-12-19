@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 	
 // q_shared.h -- included first by ALL program modules
 
+#ifndef GAME_Q_SHARED_H
+#define GAME_Q_SHARED_H
+
 #include "../qcommon/q_platform.h"
 
 #ifdef _MSC_VER
@@ -1246,4 +1249,4 @@ typedef struct
 	int			weapon_usage;
 } player_state_t;
 
-
+#endif // GAME_Q_SHARED_H

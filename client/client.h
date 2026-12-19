@@ -21,6 +21,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 //define	PARANOID			// speed sapping error checking
 
+#ifndef CLIENT_CLIENT_H
+#define CLIENT_CLIENT_H
+
 #include <math.h>
 #include <string.h>
 #include <stdarg.h>
@@ -880,3 +883,5 @@ void CL_WorldView (cl_world_t *w);
 trace_t CL_PMTrace (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end);
 trace_t CL_TraceThroughAlpha (vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int mask, int ignore);
 int CL_PMpointcontents (vec3_t point);
+
+#endif // CLIENT_CLIENT_H

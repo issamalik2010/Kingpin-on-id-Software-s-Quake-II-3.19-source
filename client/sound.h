@@ -18,6 +18,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#ifndef CLIENT_SOUND_H
+#define CLIENT_SOUND_H
+
 struct sfx_s;
 
 void S_Init (void);
@@ -78,3 +81,5 @@ qboolean	S_MusicCommand (char *command, char *arg);	// the ogg command's work
 // information, so entities can be dynamically re-spatialized
 extern	vec3_t	listener_origin;
 void CL_GetEntitySoundOrigin (int ent, vec3_t org);
+
+#endif // CLIENT_SOUND_H

@@ -12,6 +12,7 @@ list the build generates.
 | `bad/` | folders the build must refuse, one reason each |
 | `include-outside/` | a folder the build accepts: its include folder lies outside it |
 | `header_alone*.c` | each public header `DOWNSTREAM.md` lists, compiled as the only header of a source file |
+| `header_together.c` | those headers included together, each twice, as a module includes them |
 
 ## The example build
 

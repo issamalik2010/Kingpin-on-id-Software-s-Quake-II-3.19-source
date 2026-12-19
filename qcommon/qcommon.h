@@ -20,6 +20,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 // qcommon.h -- definitions common between client and server, but not game.dll
 
+#ifndef QCOMMON_QCOMMON_H
+#define QCOMMON_QCOMMON_H
+
 #include "../game/q_shared.h"
 #include "kplog.h"
 
@@ -1060,3 +1063,4 @@ void		SV_DemoRewindEnd (void);
 void		SV_DemoRestart (void);
 void		SV_SendClientMessages (void);
 
+#endif // QCOMMON_QCOMMON_H
