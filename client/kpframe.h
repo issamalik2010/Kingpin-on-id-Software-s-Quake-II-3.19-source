@@ -40,6 +40,47 @@ See the GNU General Public License for more details.
  * Entities: KP_SceneAddEntity adds a whole entity in SceneAssembling and SceneAssembled, and refuses one in
  * HudDrawing, in FrameDrawn and outside the events. The entry just added is the last of the list, at
  * KP_SceneEntityCount () - 1; models and skins must come from the current renderer.
+ * Reading and changing the list (KP_SceneEntityCount, KP_SceneEntity, KP_SceneEntityHide):
+ *   When: they work only while SceneAssembling or SceneAssembled registrants are being called; otherwise
+ *     KP_SceneEntityCount gives 0, KP_SceneEntity gives NULL and KP_SceneEntityHide does nothing, as they do for an
+ *     index outside 0 to the count minus 1. SceneAssembling sees the entries of the registrants called before it;
+ *     SceneAssembled sees all of the client's.
+ *   Lifetime: the pointer KP_SceneEntity returns is the list's own entry and is valid during the registrant's call
+ *     only. Inside the two events an entry keeps its index, and the entry a registrant has just added is the last.
+ *     No index or pointer says anything about the list as rendered: after SceneAssembled the hidden entries are
+ *     taken out and the list is sorted.
+ *   Order: the entries of one server entity are next to each other. The client's come in this order: the server's
+ *     entities, the client's own (beams, explosions), the view weapon, then the casings (upstream's registrant). The
+ *     modules' come after, in the order they registered, and the last writer wins.
+ *   What a module may change: any member of an entry, to a value this header or the renderer's interface defines for
+ *     it; never drawn. It sets anim only to 0, and must when it changes model, and does when its own frame and
+ *     oldframe are to count; any other value is ignored (the entry is drawn from its animation request). On an
+ *     entry the client added it leaves RF_VIEWERMODEL, RF_WEAPONMODEL, RF_DEPTHHACK and RF_BEAM as they are; on its
+ *     own it sets them as it needs. A model or skin comes from the current renderer. Bits and values this header
+ *     and the renderer's interface do not define are upstream's (KP-RFC 0001 section 5.2); an outline, for example,
+ *     is a renderer capability to request (section 5.3), not a free bit.
+ *   Hide: any registrant may hide any entry, and hidden in the info tells the registrants after it. An entry is not
+ *     shown again in that scene (there is no unhide). A hidden entry counts towards the list's limit until
+ *     SceneAssembled is over, so changing an entry in place is better than hiding it and adding another.
+ *   Info: kpsceneentity_t, begun by KPSCENEENTITY_INIT, says what an entry is: kind, number (a server entity's),
+ *     part (the model part 0 to 7 or a KP_SCENE_PART_* value; KP_SCENE_PART_WHOLE for the client's own and a
+ *     module's entries), owner (the module's registration that added it) and hidden. Only the members that lie
+ *     within size are filled, each tested by name; a size above sizeof (kpsceneentity_t) leaves info as it is, and
+ *     one below the end of number fills nothing. info may be NULL.
+ *   Upstream's own entries: they are visible and changeable under the same rules. The player's own body is not in
+ *     the list in first person (the client skips it); in the chase camera it is, as the server entity playernum. The
+ *     casings are KP_SCENE_LOCAL.
+ *   Scenes: a stereo frame has two scenes, and a module makes its changes in each; state it advances per entity
+ *     advances on framecount, not per call. While a game is paused no scene is built: the last one is drawn again
+ *     as the registrants left it. A demo going back or a map change raises epoch, and the module drops what it keeps
+ *     by entity number.
+ *   Untrusted values: number is a valid entity number, since the client checked it when it was parsed, but which one
+ *     it is is the server's choice: the module checks it against its own tables before using it as an index. The
+ *     entry's origin, angles, frame, oldframe and skinnum came from a server or a demo.
+ *   Errors, threads and absence: no call ends by Com_Error; all are for the main thread; KP_HAVE_FRAME_EVENTS covers
+ *     them, with an entry in the change section of DOWNSTREAM.md when they were added.
+ *   Cost when unused: one copy of five ints for each entry added (its source) and one test of a count before the
+ *     sort.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels. A registrant may change
  * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
@@ -60,7 +101,7 @@ See the GNU General Public License for more details.
  * What upstream keeps for itself while the events are in use: its own registrants, called first; the client's own
  * entities, particles and lights, added between SceneAssembling and SceneAssembled; the scene list's limit
  * (MAX_ENTITIES entities, KP_SceneAddEntity refuses one more), taking out the hidden entries, and its sort, count and
- * render after SceneAssembled the client's status display (status bar, layout,
+ * render after SceneAssembled (cl_add_entities included); the client's status display (status bar, layout,
  * inventory), drawn between the two sides of HudDrawing; and, drawn after
  * the second side, in this order: the net icon, the centre print, the crosshair name, the debug graphs, the pause
  * picture, the FPS counter, the console, the menus and the loading picture.
