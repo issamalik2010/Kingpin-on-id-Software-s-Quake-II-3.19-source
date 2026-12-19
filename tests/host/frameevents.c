@@ -252,6 +252,7 @@ static struct
 	int		early;						// the entries A saw when its SceneAssembling began
 	int		hidden, marked, swapped, tinted;
 	int		sizes;						// the info sizes that left info as it was
+	int		order;						// the entries came in the order the header gives, by position
 	char	server[200], weapon[24];	// the server entities' parts in list order; the view weapon's
 } edit_a;
 
@@ -259,7 +260,14 @@ static struct
 static struct
 {
 	int		early, count, hidden, of_a, of_b, of_none, half, swapped, swap_anim;
+	int		last;						// B's own entry is the last of the list
 } edit_b;
+
+// the scenes of the two eyes of a stereo frame, as A saw them: the same counts and kinds
+static struct
+{
+	int		framecount, signature, pairs, same;
+} eyes_a;
 
 // the renderer's list against the entries B copied
 static struct
@@ -345,15 +353,17 @@ static int InfoSizes (void)
 	kpsceneentity_t	none = Sentinel ((int)offsetof (kpsceneentity_t, number));
 	kpsceneentity_t	number = Sentinel ((int)offsetof (kpsceneentity_t, kind));
 	kpsceneentity_t	part = Sentinel ((int)offsetof (kpsceneentity_t, owner));
+	kpsceneentity_t	negative = Sentinel (-4);
 	int				ok = 0;
 
 	if (!KP_SceneEntity (0, &none) || !KP_SceneEntity (0, &number) || !KP_SceneEntity (0, &part)
-		|| !KP_SceneEntity (0, &big.info))
+		|| !KP_SceneEntity (0, &big.info) || !KP_SceneEntity (0, &negative))
 		return 0;
 	ok += Untouched (&none, 1);
 	ok += number.number != SENTINEL && number.kind == SENTINEL && Untouched (&number, 2);
 	ok += part.kind != SENTINEL && part.part != SENTINEL && part.owner == SENTINEL && part.hidden == SENTINEL;
 	ok += Untouched (&big.info, 1);
+	ok += Untouched (&negative, 1);
 	return ok;
 }
 
@@ -447,7 +457,8 @@ static void Edit_ViewWeapon (entity_t *ent, const kpframe_t *frame)
 static void Edit_Walk (const kpframe_t *frame, vec3_t at)
 {
 	char	part[12];
-	int		i, last = 0;
+	int		i, last = 0, first_module = 0;
+	struct { int server, beam, weapon, weapon_end, casing; }	pos = { -1, -1, -1, -1, -1 };	// positions in the list
 
 	for (i = 0; i < edit_a.count; i++)
 	{
@@ -460,6 +471,20 @@ static void Edit_Walk (const kpframe_t *frame, vec3_t at)
 			return;
 		}
 		edit_a.kinds[info.kind]++;
+		if (i == 0)
+			first_module = info.kind == KP_SCENE_MODULE && info.owner == handle_a;
+		if (info.kind == KP_SCENE_SERVER)
+			pos.server = i;
+		if ((ent->flags & RF_BEAM) && pos.beam < 0)
+			pos.beam = i;
+		if (info.kind == KP_SCENE_VIEWWEAPON)
+		{
+			pos.weapon_end = i;
+			if (pos.weapon < 0)
+				pos.weapon = i;
+		}
+		if (info.kind == KP_SCENE_LOCAL && ent->model == cube_model && pos.casing < 0)
+			pos.casing = i;
 		edit_a.beams += (ent->flags & RF_BEAM) != 0;
 		edit_a.casings += info.kind == KP_SCENE_LOCAL && ent->model == cube_model;
 		if (info.kind != KP_SCENE_SERVER && info.kind != KP_SCENE_MODULE)
@@ -478,6 +503,9 @@ static void Edit_Walk (const kpframe_t *frame, vec3_t at)
 			VectorCopy (ent->origin, at);
 		Edit_Server (i, ent, &info);
 	}
+	// A's SceneAssembling entry first, then the server's entities, the client's own, the view weapon, the casings
+	edit_a.order = first_module && pos.server > 0 && pos.server < pos.beam && pos.beam < pos.casing
+		&& (pos.weapon < 0 || (pos.beam < pos.weapon && pos.weapon_end < pos.casing));
 }
 
 // A puts one entry of its own where the hidden one was, and adds a second that it hides at once (it differs from the
@@ -486,6 +514,7 @@ static void Edit_Replace (const vec3_t at)
 {
 	kpsceneentity_t	info = { KPSCENEENTITY_INIT };
 	entity_t		own;
+	int				where = KP_SceneEntityCount ();
 
 	memset (&own, 0, sizeof(own));
 	own.model = box_model;
@@ -494,9 +523,29 @@ static void Edit_Replace (const vec3_t at)
 	VectorCopy (at, own.oldorigin);
 	own.angles[2] = 90;
 	KP_SceneAddEntity (&own);
+	edit_a.order &= where == edit_a.count && KP_SceneEntityCount () == where + 1;	// after all the client's
 	own.origin[2] += 8;
 	if (KP_SceneAddEntity (&own) && KP_SceneEntity (KP_SceneEntityCount () - 1, &info) && info.owner == handle_a)
 		Edit_Hide (KP_SceneEntityCount () - 1);
+}
+
+// the two scenes of a stereo frame have the same entries by kind (the eye 0 scene's, kept to compare)
+static void Edit_Eyes (const kpframe_t *frame)
+{
+	int		k, signature = edit_a.count;
+
+	for (k = KP_SCENE_SERVER; k <= KP_SCENE_MODULE; k++)
+		signature = signature * 64 + edit_a.kinds[k];
+	if (frame->eye == 0)
+	{
+		eyes_a.framecount = frame->framecount;
+		eyes_a.signature = signature;
+	}
+	else if (frame->framecount == eyes_a.framecount)
+	{
+		eyes_a.pairs++;
+		eyes_a.same += signature == eyes_a.signature;
+	}
 }
 
 // A's uses, at SceneAssembled, before A adds its own box
@@ -519,6 +568,7 @@ static void Edit_A (const kpframe_t *frame)
 		Edit_Replace (at);
 	if (edit_a.count > 0)
 		edit_a.sizes = InfoSizes ();
+	Edit_Eyes (frame);
 	KP_SceneEntityHide (-1);
 	KP_SceneEntityHide (KP_SceneEntityCount ());
 }
@@ -579,7 +629,10 @@ static void Edit_Add (const kpframe_t *frame)
 	for (i = 0; i < 3; i++)
 		own.origin[i] = own.oldorigin[i] = frame->vieworg[i] + 96 * frame->forward[i];
 	if (KP_SceneAddEntity (&own) && KP_SceneEntity (KP_SceneEntityCount () - 1, &info) && info.owner == handle_b)
+	{
 		edit_b.of_b++;
+		edit_b.last = KP_SceneEntityCount () - 1 == edit_b.count;	// after A's, which were added before
+	}
 }
 
 static void Edit_B (const kpframe_t *frame)
@@ -661,6 +714,9 @@ static void Scene_Summary (void)
 	Com_Printf ("host_frameevents second count %d hidden %d of_a %d of_b %d of_none %d half %d swapped %d anim %d\n",
 		edit_b.count, edit_b.hidden, edit_b.of_a, edit_b.of_b, edit_b.of_none, edit_b.half, edit_b.swapped,
 		edit_b.swap_anim);
+	Com_Printf ("host_frameevents order a %d b %d eyes pairs %d same %d\n", edit_a.order, edit_b.last, eyes_a.pairs,
+		eyes_a.same);
+	eyes_a.pairs = eyes_a.same = 0;
 	Com_Printf ("host_frameevents rendered %d expected %d missing %d hidden_drawn %d extra %d half %d\n",
 		drawn_b.rendered, drawn_b.expected, drawn_b.missing, drawn_b.hidden_drawn, drawn_b.extra, drawn_b.half);
 }
@@ -679,6 +735,76 @@ static void SceneAssembled_A (void *user, const kpframe_t *frame)
 		box_epoch = frame->epoch;
 	}
 	AddBox (frame);
+}
+
+// ---- a scene in which no module has a scene call (host_frameevents late) ----
+// C is upstream's own registrant (the modules' table has none with a scene call), and in its first SceneAssembling adds
+// D to the modules' table with a SceneAssembled call. A scene records where its entries came from only when the table
+// has such a call as the scene is cleared, so D, called at that scene's SceneAssembled, finds no source (kind, number,
+// part and owner 0) but the entries themselves, and hiding works; D finds them in every scene after it.
+
+static int	handle_c, handle_d;
+static struct
+{
+	int		scenes, first_count, first_kinds, first_zero, later_count, later_kinds, marked, expect, rendered, wrong;
+} late;
+
+static void Late_D_Hud (void *user, const kpframe_t *frame)
+{
+	const entity_t	*list;
+	int				n;
+
+	if (late.expect < 0)
+		return;
+	list = Null_SceneEntities (&n);
+	late.rendered += list != NULL && n == late.expect;
+	late.wrong += n != late.expect;
+	late.expect = -1;
+}
+
+// reads the scene's entries (the sources of each) and hides the first
+static void Late_D (void *user, const kpframe_t *frame)
+{
+	kpsceneentity_t	info = { KPSCENEENTITY_INIT };
+	int				i, n = KP_SceneEntityCount (), kinds = 0, zero = 0;
+
+	for (i = 0; i < n; i++)
+	{
+		if (!KP_SceneEntity (i, &info))
+			continue;
+		kinds += info.kind != 0;
+		zero += !info.kind && !info.number && !info.part && !info.owner;
+	}
+	if (!late.scenes)
+	{
+		late.first_count = n;
+		late.first_kinds = kinds;
+		late.first_zero = zero;
+	}
+	late.later_count = n;
+	late.later_kinds = kinds;
+	late.scenes++;
+	KP_SceneEntityHide (0);
+	if (KP_SceneEntity (0, &info) && info.hidden == 1)
+		late.marked++;
+	late.expect = n - 1;
+}
+
+static const kpframeevents_t	events_d = { KPFRAMEEVENTS_INIT, .SceneAssembled = Late_D, .HudDrawing = Late_D_Hud };
+
+static void Late_C (void *user, const kpframe_t *frame)
+{
+	if (!handle_d)
+		handle_d = KP_FrameEventsAdd (&events_d, NULL);
+}
+
+static const kpframeevents_t	events_c = { KPFRAMEEVENTS_INIT, .SceneAssembling = Late_C };
+
+static void Late_Summary (void)
+{
+	Com_Printf ("host_frameevents late scenes %d first count %d kinds %d zero %d later count %d kinds %d hidden %d "
+		"rendered %d wrong %d\n", late.scenes, late.first_count, late.first_kinds, late.first_zero, late.later_count,
+		late.later_kinds, late.marked, late.rendered, late.wrong);
 }
 
 static const kpframeevents_t	events_a = { KPFRAMEEVENTS_INIT, .SceneAssembling = SceneAssembling_A, .SceneAssembled = SceneAssembled_A,
@@ -713,6 +839,7 @@ static void Observers_On (void)
 	memset (&edit_a, 0, sizeof(edit_a));
 	memset (&edit_b, 0, sizeof(edit_b));
 	memset (&drawn_b, 0, sizeof(drawn_b));
+	memset (&eyes_a, 0, sizeof(eyes_a));
 	snap_count = 0;
 	handle_a = KP_FrameEventsAdd (&events_a, NULL);
 	handle_b = KP_FrameEventsAdd (&events_b, NULL);
@@ -741,9 +868,9 @@ static void Summary (void)
 	Reset ();
 }
 
-// host_frameevents [on|draw|scene|off]: on registers the observers, draw does too and has each draw a fill in
+// host_frameevents [on|draw|scene|late|off]: on registers the observers, draw does too and has each draw a fill in
 // HudDrawing, scene does too and has them read and change the scene's entries (Scene_Summary says what they found in
-// the last scene), off removes A, none prints the interval's summary. Every form also tries to add an entity from
+// the last scene), late registers the one upstream's observer of the scene with no module's scene call, off removes A, none prints the interval's summary. Every form also tries to add an entity from
 // outside the events, which must be refused, and to look at the scene's entries from outside them, which must show
 // nothing.
 static void Host_FrameEvents_f (void)
@@ -752,7 +879,12 @@ static void Host_FrameEvents_f (void)
 	entity_t	ent;
 
 	memset (&ent, 0, sizeof(ent));
-	if (!strcmp (what, "on") || !strcmp (what, "draw") || !strcmp (what, "scene"))
+	if (!strcmp (what, "late") && !handle_c)
+	{
+		late.expect = -1;
+		handle_c = KP_FrameEventsAddUpstream (&events_c, NULL);
+	}
+	else if (!strcmp (what, "on") || !strcmp (what, "draw") || !strcmp (what, "scene"))
 	{
 		drawing = *what == 'd';
 		scening = *what == 's';
@@ -762,14 +894,19 @@ static void Host_FrameEvents_f (void)
 		Observers_Off ();
 	else if (*what)
 	{
-		Com_Printf ("usage: host_frameevents [on|draw|scene|off]\n");
+		Com_Printf ("usage: host_frameevents [on|draw|scene|late|off]\n");
 		return;
 	}
 	if (KP_SceneAddEntity (&ent))
 		outside++;
 	Outside ("the console");
 	if (!*what)
-		Summary ();
+	{
+		if (handle_c)
+			Late_Summary ();
+		else
+			Summary ();
+	}
 }
 
 void Host_FrameEventsInit (void)

@@ -1666,7 +1666,8 @@ def scene_entries_lines(*, chase: bool) -> list[str]:
         ),
         f"host_frameevents server{' 1:0,1,2' if chase else ''} 2:W 3:W 4:W,0,1,2 5:W,S 6:W 7:W,A",
         f"host_frameevents viewweapon parts{'' if chase else ' 0'} playernum 1 own entries {player}",
-        "host_frameevents edits hidden 4 marked 4 tinted 1 swapped 1 sizes 4",
+        "host_frameevents edits hidden 4 marked 4 tinted 1 swapped 1 sizes 5",
+        "host_frameevents order a 1 b 1 eyes pairs 0 same 0",
         f"host_frameevents second count {count + 3} hidden 4 of_a 4 of_b 1 of_none 0 half 1 swapped 1 anim 0",
         f"host_frameevents rendered {count} expected {count} missing 0 hidden_drawn 0 extra 0 half 1",
     ]
@@ -1713,6 +1714,44 @@ def frame_events_scene_entries() -> Scene:
         events_line(100, 100, 100, KPF_ACTIVE | 16, 1, drawn=100),
         *scene_entries_lines(chase=True),
     ]
+    return s
+
+
+@scene
+def frame_events_scene_stereo() -> Scene:
+    """The scene's entries with cl_stereo on: the two eyes' scenes, built one after the other in each frame, have the
+    same entries by kind (host_frameevents scene counts the frames in which they do)."""
+    s = new(frame_events_scene_stereo, frames=200)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.sv(ENTER, "ps", "gun", BOX)
+    s.cl(20, "set cl_stereo 1")
+    s.cl(30, "host_frameevents scene")
+    s.cl(100, "host_frameevents")
+    s.never.append("host_frameevents error")
+    # (order a 0: this scene has no beam or casing, which the position check of the other scene needs)
+    s.prints.append("host_frameevents order a 0 b 1 eyes pairs 70 same 70")  # each of the 70 frames of the interval
+    return s
+
+
+@scene
+def frame_events_scene_unrecorded() -> Scene:
+    """A scene in which no module has a SceneAssembling or SceneAssembled call records no source of its entries: a
+    registrant of upstream's own (host_frameevents late) adds a module's registrant with a SceneAssembled call in a
+    scene's first event; in that scene it finds the entries with no kind, number, part or owner, and hides one, which
+    the renderer does not get; in the scenes after it finds them all."""
+    s = new(frame_events_scene_unrecorded, frames=200)
+    s.sv(0, "model", BOX)
+    s.sv(0, "spawn", 3, BOX, 160, 40, 0)
+    s.sv(0, "spawn", 4, TWOBOX, 190, 128, 0)
+    s.cl(30, "host_frameevents late")
+    s.cl(100, "host_frameevents")
+    s.never.append("host_frameevents error")
+    s.prints.append(
+        "host_frameevents late scenes 70 first count 3 kinds 0 zero 3 later count 3 kinds 3 hidden 70 "
+        "rendered 70 wrong 0"
+    )
     return s
 
 
