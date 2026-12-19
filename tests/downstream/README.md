@@ -31,6 +31,13 @@ that no call is made and the example's command is unknown. A build with other mo
 | `downstream.engine_gl` | Windows, `KP_MESA_DIR` | the same run with the real renderer on Mesa: the renderer parts' calls among the engine parts', and the two orders of KP-RFC 0001 section 8.2: the engine parts' `MapRegistering` before the renderer parts', the renderer parts' `AssetSourcesChanged` (from the images freed at the game-folder change) before the engine parts' `GameFolderChanged` |
 | `downstream.renderer` | Windows, `KP_MESA_DIR` | the renderer played through the replay scene `state_vid_restart`: the renderer parts' `Startup`, `MapRegistering` (the scene registers a map), `Shutdown` in reverse order, and both again |
 
+Both engine parts register a frame event in `Startup` (the first module a FrameDrawn, the second a HudDrawing) and
+neither removes it at `Shutdown`. The second module's `Shutdown` line, which comes first, and the first module's line
+print `downstream frame: ...` lines of what `KP_FrameEventsHas` finds: both registrations, then only the first's, because
+upstream removed the second's after its `Shutdown` call. `downstream.dedicated` and `downstream.engine` check those two
+lines. The first module's own registration is removed after its `Shutdown` call, when no module code runs any more, so
+only the unit test of the frame events shows that one.
+
 The renderer parts and the client's calls are not run on Linux: `kpreplay` is Windows only, and the Linux test is a
 dedicated server. Without `KP_MESA_DIR` the renderer parts' `AssetSourcesChanged` and the order between the two
 programs' calls are not recorded.

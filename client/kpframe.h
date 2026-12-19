@@ -45,9 +45,10 @@ See the GNU General Public License for more details.
  * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
  * next registrant and the status display draw at the HUD's scale.
  *
- * Registration: KP_FrameEventsAdd, from one of its start-up list calls (Startup)
- * or upstream's own initialisation (KP_FrameEventsAddUpstream), with the struct
- * begun by KPFRAMEEVENTS_INIT. The table keeps a copy. A member that does not lie within size reads as NULL (hudside
+ * Registration: KP_FrameEventsAdd, from one of its start-up list calls (Startup) or upstream's own initialisation
+ * (KP_FrameEventsAddUpstream), with the struct begun by KPFRAMEEVENTS_INIT. The table keeps a copy. A registration made
+ * during one of a module's start-up list calls belongs to that module; one made outside the modules' calls is accepted
+ * and belongs to no module, as upstream's own do. A member that does not lie within size reads as NULL (hudside
  * as KP_HUD_BEFORESTATUS), and a NULL call is not made. Refused, with one line printed and 0 returned: a size below
  * the end of SceneAssembling or above sizeof (kpframeevents_t), a HudDrawing whose hudside is not a KP_HUD_* value,
  * and any registration while the table is full.
@@ -75,8 +76,9 @@ See the GNU General Public License for more details.
  * the client's own.
  * Changes during an event: a registrant added during an event is first called at the next event; one removed is not
  * called again, in this event or later.
- * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. Upstream is to remove a module's remaining
- * registrants at its Shutdown call once the start-up list calls modules; until then a module removes its own there.
+ * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. After a module's Shutdown call upstream
+ * removes the module's registrants that are left, so that a module need not remove them there. A registrant that
+ * belongs to no module is removed only by KP_FrameEventsRemove.
  * Registrants stay across a renderer restart and a map change.
  * Cost when unused: one test of the table for each event; FrameDrawn and a side of HudDrawing with no registrant set
  * up nothing.

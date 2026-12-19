@@ -25,6 +25,7 @@ See the GNU General Public License for more details.
 typedef struct
 {
 	int		handle;			// 0: removed
+	int		module;			// the module whose call registered it (KP_ModuleCalling), -1 for none
 	void	(*call[KP_NUMFRAMEEVENTS]) (void *, const kpframe_t *);
 	void	*user;
 } registrant_t;
@@ -41,6 +42,7 @@ static registrant_t	upstream_regs[MAX_UPSTREAM], module_regs[MAX_REGISTRANTS];
 static regtable_t	tables[2] = { { upstream_regs, MAX_UPSTREAM }, { module_regs, MAX_REGISTRANTS } };
 static int			last_handle;	// handles are never reused, in either table
 static int			running;		// the event being called + 1, 0 when none
+static int			detach_added;	// KP_ModulesAddDetach has been called
 
 // drops the removed entries, keeping the order
 static void Compact (regtable_t *t)
@@ -57,6 +59,18 @@ static void Compact (regtable_t *t)
 
 // the member's value when the registration's size reaches it, else NULL
 #define CALL_OF(events, m)	((events)->size >= (int)CALL_END (m) ? (events)->m : NULL)
+
+// a module's Shutdown has ended: its registrants are removed (KP_ModulesAddDetach)
+static void RemoveModule (int module)
+{
+	int		i;
+
+	for (i = 0; i < tables[1].num; i++)
+	{
+		if (tables[1].reg[i].module == module)
+			tables[1].reg[i].handle = 0;
+	}
+}
 
 static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 {
@@ -85,6 +99,11 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 		Com_Printf ("frame events: the table holds %i registrants, one more is not added\n", t->max);
 		return 0;
 	}
+	if (!detach_added)
+	{
+		KP_ModulesAddDetach (RemoveModule);
+		detach_added = 1;
+	}
 	r = &t->reg[t->num++];
 	r->call[KP_SCENEASSEMBLING] = CALL_OF (events, SceneAssembling);
 	r->call[KP_SCENEASSEMBLED] = CALL_OF (events, SceneAssembled);
@@ -92,6 +111,7 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 	r->call[KP_HUDDRAWING_AFTERSTATUS] = side == KP_HUD_AFTERSTATUS ? hud : NULL;
 	r->call[KP_FRAMEDRAWN] = CALL_OF (events, FrameDrawn);
 	r->user = user;
+	r->module = t == &tables[1] ? KP_ModuleCalling () : -1;	// upstream's own belong to no module
 	r->handle = ++last_handle;
 	return r->handle;
 }

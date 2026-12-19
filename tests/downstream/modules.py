@@ -46,6 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "host"))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "replay"))
 
 TAG = "downstream: "
+FRAME_TAG = "downstream frame: "  # the example modules' report of the frame events' registrations at Shutdown
+FRAME_SECOND = "example_second sees FrameDrawn 1 HudDrawing 1"
+FRAME_FIRST = "example sees FrameDrawn 1 HudDrawing 0"
 COMMAND = "example_hello"  # the example module's command
 IDENTITY = ("Example Kingpin: Kingpin release", " example 0.1+")  # the example's identity on the start-up line
 UPSTREAM = "Kingpin release"
@@ -77,6 +80,22 @@ def unknown(lines: list[str]) -> bool:
 def calls(lines: list[str]) -> list[str]:
     """the recorded calls, in order"""
     return [line[line.index(TAG) + len(TAG) :].strip() for line in lines if TAG in line]
+
+
+def frame_lines(lines: list[str]) -> list[str]:
+    """what each module's Shutdown printed of the frame events' registrations, in order"""
+    return [line[line.index(FRAME_TAG) + len(FRAME_TAG) :].strip() for line in lines if FRAME_TAG in line]
+
+
+def frame_problem(lines: list[str], modules: list[str]) -> str | None:
+    """None when the frame events' registrations were as the modules left them: both are there when the second module
+    shuts down (the first's FrameDrawn, its own HudDrawing), and only the first module's when the first shuts down,
+    because upstream removed the second's after its Shutdown call; a build without modules prints neither"""
+    want = [FRAME_SECOND, FRAME_FIRST] if modules else []
+    got = frame_lines(lines)
+    if got == want:
+        return None
+    return "the frame events' registrations at Shutdown: want " + " | ".join(want) + ", got " + " | ".join(got)
 
 
 def each(modules: list[str], call: str, *, reverse: bool = False) -> list[str]:
@@ -132,7 +151,7 @@ def dedicated_problem(output: list[str], modules: list[str]) -> str | None:
         return f"a build without modules knows {COMMAND}"
     if modules and greeting(output) != str(PLAYER):
         return f"{GREETING} is {greeting(output)!r}: the player's config.cfg must win over the defaults file"
-    return None
+    return frame_problem(output, modules)
 
 
 def dedicated(a: argparse.Namespace, modules: list[str]) -> int:
@@ -210,6 +229,10 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
         return 1
     if modules and greeting(lines) != "7":
         print(f"modules engine: FAIL: {GREETING} is {greeting(lines)!r}, not the defaults file's 7 (see {log})")
+        return 1
+    problem = frame_problem(lines, modules)
+    if problem:
+        print(f"modules engine: FAIL: {problem} (see {log})")
         return 1
 
     def ref(call: str, *, reverse: bool = False) -> list[str]:

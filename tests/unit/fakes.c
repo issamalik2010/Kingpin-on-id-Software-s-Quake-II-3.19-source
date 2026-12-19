@@ -24,6 +24,9 @@ int				fake_error_code;
 char			fake_error_text[256];
 jmp_buf			fake_error_jump;
 int				fake_error_armed;
+int				fake_module_calling = -1;
+void			(*fake_detach) (int module);
+int				fake_detach_count;
 
 int				curtime;
 
@@ -43,6 +46,7 @@ void Fake_Reset (void)
 	fake_error_code = 0;
 	fake_error_text[0] = 0;
 	fake_error_armed = 0;
+	fake_module_calling = -1;
 	memset (fake_cvars, 0, sizeof(fake_cvars));
 	fake_cvar_count = 0;
 	Swap_Init ();		// the byte order functions of q_shared.c, which every unit links
@@ -132,6 +136,19 @@ _Noreturn void Com_Error (int code, char *fmt, ...)
 		abort ();	// an error the test did not expect
 	fake_error_armed = 0;
 	longjmp (fake_error_jump, 1);
+}
+
+// ---- the downstream modules: the calling module, and the removal an extension point hands over ----
+
+int KP_ModuleCalling (void)
+{
+	return fake_module_calling;
+}
+
+void KP_ModulesAddDetach (void (*remove) (int module))
+{
+	fake_detach = remove;
+	fake_detach_count++;
 }
 
 // ---- cvars: a table of what the unit asks for, with the value the default string gives ----

@@ -413,6 +413,41 @@ static void test_after_call (void)
 	Remove_All (h, 2);
 }
 
+// a registration made during module m's call (-1: none) is removed by that module's detach, and only by it
+static void test_detach (void)
+{
+	kpframe_t	f;
+	int		h[4], i;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	fake_module_calling = 0;
+	h[0] = Add_Letter (0);
+	h[1] = Add_Letter (1);
+	fake_module_calling = 1;
+	h[2] = Add_Letter (2);
+	fake_module_calling = -1;
+	h[3] = Add_Letter (3);
+	i = Add_Upstream (4);
+	TEST_CHECK (i > 0);
+	TEST_CHECK (fake_detach_count == 1 && fake_detach);		// once, with the first registration of the process
+	fake_detach (0);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "ecd"));		// upstream's, then module 1's and the unattached
+	fake_detach (7);							// a module with no registrant
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "ecd"));
+	fake_detach (1);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "ed"));		// the unattached and upstream's stay until removed by handle
+	KP_FrameEventsRemove (h[3]);
+	KP_FrameEventsRemove (i);
+	TEST_CHECK (!KP_FrameEventsHas (KP_FRAMEDRAWN));
+	KP_FrameEventsRemove (h[2]);
+	KP_FrameEventsRemove (h[1]);
+	KP_FrameEventsRemove (h[0]);
+}
+
 static int	nested_fired;
 
 // fires a HudDrawing from inside SceneAssembled, once, as a registrant that draws a frame of its own would
@@ -617,6 +652,7 @@ TEST_LIST = {
 	{ "reset_after_jump", test_reset_after_jump },
 	{ "hud_sides", test_hud_sides },
 	{ "after_call", test_after_call },
+	{ "detach", test_detach },
 	{ "size_refused", test_size_refused },
 	{ "size_limits_calls", test_size_limits_calls },
 	{ "size_before_framedrawn", test_size_before_framedrawn },
