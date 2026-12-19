@@ -3239,12 +3239,12 @@ void CL_FrameValues (kpframe_t *f)
 // fires the FrameDrawn frame event: the frame-wide values only
 static void CL_FrameDrawn (void)
 {
-	kpframe_t	frame;
+	kpframe_t	f;
 
 	if (!KP_FrameEventsHas (KP_FRAMEDRAWN))
 		return;
-	CL_FrameValues (&frame);
-	KP_FrameEventsFire (KP_FRAMEDRAWN, &frame);
+	CL_FrameValues (&f);
+	KP_FrameEventsFire (KP_FRAMEDRAWN, &f);
 }
 
 #define CL_DL_RENDER_MS		50		// while downloading: the screen is drawn every 50 ms (20 fps), the network every pass
@@ -3519,9 +3519,10 @@ void CL_Frame (int msec)
 		time_after_ref = Sys_Milliseconds ();
 	LAG_T (t_scr1);
 
+	CL_FrameDrawn ();
+
 	// update audio
 	CL_AnimEventsFrame ();
-	CL_FrameDrawn ();
 	S_Update (cl.refdef.vieworg, cl.v_forward, cl.v_right, cl.v_up);
 	LAG_T (t_snd1);
 

@@ -34,8 +34,8 @@ See the GNU General Public License for more details.
  * game draws one more pass outside the client's frame, with that frame's framecount.
  *
  * Entities: KP_SceneAddEntity adds a whole entity in SceneAssembling and SceneAssembled, and refuses one in
- * HudDrawing, in FrameDrawn and outside the events. No index is returned (the list is sorted after SceneAssembled), and models and
- * skins must come from the current renderer.
+ * HudDrawing, in FrameDrawn and outside the events. No index is returned (the list is sorted after SceneAssembled),
+ * and models and skins must come from the current renderer.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels.
  *
@@ -46,8 +46,8 @@ See the GNU General Public License for more details.
  * and any registration while the table is full.
  * Order: within each event, the order of registration; the two sides of HudDrawing are two events, the one before the
  * status display first. A registrant cannot stop the frame or the registrants after it.
- * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their state is
- * in place.
+ * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their
+ * state is in place.
  * Threads: the main thread only.
  * Errors: a registrant never ends by Com_Error, its own or one raised by an upstream function it calls; it prints its
  * problem once and leaves its feature off.
@@ -62,7 +62,8 @@ See the GNU General Public License for more details.
  * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. Upstream is to remove a module's remaining
  * registrants at its Shutdown call once the start-up list calls modules; until then a module removes its own there.
  * Registrants stay across a renderer restart and a map change.
- * Cost when unused: one test of the count for each event (FrameDrawn: one test in the frame); a side of HudDrawing with no registrant sets up nothing.
+ * Cost when unused: one test of the count for each event; FrameDrawn and a side of HudDrawing with no registrant set
+ * up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
  * Provisional: these declarations can change with a changelog entry and no transition period.
