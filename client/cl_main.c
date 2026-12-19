@@ -3244,7 +3244,7 @@ static void CL_FrameDrawn (void)
 	if (!KP_FrameEventsHas (KP_FRAMEDRAWN))
 		return;
 	CL_FrameValues (&f);
-	KP_FrameEventsFire (KP_FRAMEDRAWN, &f);
+	KP_FrameEventsFire (KP_FRAMEDRAWN, &f, NULL);
 }
 
 #define CL_DL_RENDER_MS		50		// while downloading: the screen is drawn every 50 ms (20 fps), the network every pass

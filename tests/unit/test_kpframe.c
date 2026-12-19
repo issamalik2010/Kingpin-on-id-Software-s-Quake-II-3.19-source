@@ -34,7 +34,7 @@ static void Log (char c)
 static void Fire_Clear (kpframeevent_t event, const kpframe_t *frame)
 {
 	ev_log[0] = 0;
-	KP_FrameEventsFire (event, frame);
+	KP_FrameEventsFire (event, frame, NULL);
 }
 
 // a registrant that logs its letter (the user pointer is the letter)
@@ -128,7 +128,7 @@ static void test_values_passed (void)
 	seen_user = NULL;
 	seen_frame = NULL;
 	h = KP_FrameEventsAdd (&e, &x);
-	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f);
+	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f, NULL);
 	TEST_CHECK (seen_user == &x);
 	TEST_CHECK (seen_frame == &f);
 	KP_FrameEventsRemove (h);
@@ -372,11 +372,45 @@ static void test_in_scene (void)
 		}
 		h = KP_FrameEventsAdd (&one, &ev[i]);
 		in_scene_seen[i] = -1;
-		KP_FrameEventsFire (ev[i], &f);
+		KP_FrameEventsFire (ev[i], &f, NULL);
 		KP_FrameEventsRemove (h);
 		TEST_CHECK (in_scene_seen[i] == (ev[i] == KP_SCENEASSEMBLING || ev[i] == KP_SCENEASSEMBLED));
 		TEST_CHECK (!KP_FrameEventsInScene ());
 	}
+}
+
+static int	restores;
+
+static void Restore (void)
+{
+	Log ('!');
+	restores++;
+}
+
+// the restore comes after each registrant's call, for every event it is given to
+static void test_after_call (void)
+{
+	kpframe_t	f;
+	int		h[2];
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	h[0] = Add_Letter (0);
+	h[1] = Add_Letter (1);
+	ev_log[0] = 0;
+	restores = 0;
+	KP_FrameEventsFire (KP_HUDDRAWING_BEFORESTATUS, &f, Restore);
+	TEST_CHECK (!strcmp (ev_log, "a!b!"));
+	TEST_CHECK (restores == 2);
+	ev_log[0] = 0;
+	KP_FrameEventsFire (KP_HUDDRAWING_AFTERSTATUS, &f, Restore);	// no registrant on this side: no restore
+	TEST_CHECK (!ev_log[0] && restores == 2);
+	// the other events are fired with none
+	Fire_Clear (KP_SCENEASSEMBLING, &f);
+	Fire_Clear (KP_SCENEASSEMBLED, &f);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strchr (ev_log, '!') && restores == 2);
+	Remove_All (h, 2);
 }
 
 static int	nested_fired;
@@ -386,7 +420,7 @@ static void Fire_Nested (void *user, const kpframe_t *frame)
 {
 	if (nested_fired++)
 		return;
-	KP_FrameEventsFire (KP_HUDDRAWING_BEFORESTATUS, frame);
+	KP_FrameEventsFire (KP_HUDDRAWING_BEFORESTATUS, frame, NULL);
 }
 
 static void test_nested_event (void)
@@ -403,7 +437,7 @@ static void test_nested_event (void)
 	h1 = KP_FrameEventsAdd (&outer, NULL);
 	h2 = KP_FrameEventsAdd (&note, &ev);
 	in_scene_seen[KP_SCENEASSEMBLED] = -1;
-	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f);
+	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
 	TEST_CHECK (nested_fired == 1);
 	TEST_CHECK (in_scene_seen[KP_SCENEASSEMBLED] == 1);	// the registrant after the nested event is still in the scene
 	TEST_CHECK (!KP_FrameEventsInScene ());
@@ -429,7 +463,7 @@ static void test_reset_after_jump (void)
 	h = KP_FrameEventsAdd (&e, NULL);
 	hc = Add_Letter (2);
 	if (!setjmp (jump))
-		KP_FrameEventsFire (KP_SCENEASSEMBLED, &f);
+		KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
 	TEST_CHECK (KP_FrameEventsInScene () == 1);
 	KP_FrameEventsReset ();
 	TEST_CHECK (KP_FrameEventsInScene () == 0);
@@ -582,6 +616,7 @@ TEST_LIST = {
 	{ "nested_event", test_nested_event },
 	{ "reset_after_jump", test_reset_after_jump },
 	{ "hud_sides", test_hud_sides },
+	{ "after_call", test_after_call },
 	{ "size_refused", test_size_refused },
 	{ "size_limits_calls", test_size_limits_calls },
 	{ "size_before_framedrawn", test_size_before_framedrawn },

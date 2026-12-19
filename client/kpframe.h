@@ -41,7 +41,9 @@ See the GNU General Public License for more details.
  * HudDrawing, in FrameDrawn and outside the events. No index is returned (the list is sorted after SceneAssembled),
  * and models and skins must come from the current renderer.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
- * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels.
+ * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels. A registrant may change
+ * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
+ * next registrant and the status display draw at the HUD's scale.
  *
  * Registration: KP_FrameEventsAdd, from one of its start-up list calls (Startup)
  * or upstream's own initialisation (KP_FrameEventsAddUpstream), with the struct
@@ -63,6 +65,8 @@ See the GNU General Public License for more details.
  * Threads: the main thread only.
  * Errors: a registrant never ends by Com_Error (the error routine's jump), its own or one raised by an upstream
  * function it calls; it prints its problem once and leaves its feature off.
+ * State: after each HudDrawing registrant's call the renderer's 2D scale is the HUD's (hud_scale) again, whatever the
+ * registrant set. The other events set no 2D scale.
  * Arguments: user is the registrant's, handed back unchanged. frame is the caller's and valid for the call only. In
  * FrameDrawn it has the frame-wide fields (framecount to frame_exact_ms); eye, lerpfrac, gravity and the view and HUD
  * fields are zero.
@@ -155,7 +159,8 @@ typedef enum
 	KP_NUMFRAMEEVENTS
 } kpframeevent_t;
 
-void	KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame);
+// after_call, when not NULL, is called after each registrant's call to the event (HudDrawing: sets the HUD's scale again)
+void	KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*after_call) (void));
 int		KP_FrameEventsHas (kpframeevent_t event);	// 1 when a registrant has a call for the event
 int		KP_FrameEventsInScene (void);	// 1 while SceneAssembling or SceneAssembled registrants are being called
 void	KP_FrameEventsReset (void);		// no event is running (CL_Frame: an error may have left one)

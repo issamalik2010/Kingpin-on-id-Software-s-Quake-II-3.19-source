@@ -125,7 +125,7 @@ void KP_FrameEventsRemove (int handle)
 	}
 }
 
-void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame)
+void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame, void (*after_call) (void))
 {
 	int		i, t, n[2], outer;
 
@@ -141,7 +141,11 @@ void KP_FrameEventsFire (kpframeevent_t event, const kpframe_t *frame)
 		for (i = 0; i < n[t]; i++)
 		{
 			if (reg[i].handle && reg[i].call[event])
+			{
 				reg[i].call[event] (reg[i].user, frame);
+				if (after_call)
+					after_call ();
+			}
 		}
 	}
 	running = outer;

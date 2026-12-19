@@ -1428,6 +1428,13 @@ static void SCR_HudEnd (void)
 	re.Set2DScale (1);
 }
 
+// sets the HUD's scale again, after a HudDrawing registrant that may have changed it (re.Set2DScale)
+static void SCR_HudScaleAgain (void)
+{
+	if (re.Set2DScale)
+		re.Set2DScale (hud_scale_active);
+}
+
 // HudDrawing on one side of the status display, when this eye's view was drawn; the drawing is in the HUD's units
 static void SCR_HudDrawing (qboolean view, kpframeevent_t event)
 {
@@ -1442,7 +1449,7 @@ static void SCR_HudDrawing (qboolean view, kpframeevent_t event)
 	f.hud_width = viddef.width;
 	f.hud_height = viddef.height;
 	f.hud_scale = SCR_Active2DScale ();
-	KP_FrameEventsFire (event, &f);
+	KP_FrameEventsFire (event, &f, SCR_HudScaleAgain);
 	SCR_HudEnd ();
 }
 

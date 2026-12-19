@@ -125,7 +125,12 @@ static void HudDrawing_B (void *user, const kpframe_t *frame)
 	if (KP_SceneAddEntity (&ent))
 		outside++;
 	if (drawing)
+	{
 		re.DrawFill (0, 0, 8, 8, 1);
+		// the client sets the HUD's scale again, so A's fill after the status display is drawn at the HUD's
+		if (re.Set2DScale)
+			re.Set2DScale (3);
+	}
 }
 
 // 1 when every field of the frame other than the frame-wide ones (framecount to frame_exact_ms) is zero

@@ -144,7 +144,7 @@ void V_SceneAssembling (void)
 	if (!KP_FrameEventsHas (KP_SCENEASSEMBLING))
 		return;
 	V_SceneValues (&f);
-	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f);
+	KP_FrameEventsFire (KP_SCENEASSEMBLING, &f, NULL);
 }
 
 static void V_SceneAssembled (void)
@@ -159,7 +159,7 @@ static void V_SceneAssembled (void)
 	for (i = 0; i < r_numentities; i++)
 		if (r_entities[i].flags & RF_WEAPONMODEL)
 			f.flags |= KPF_VIEWWEAPON;
-	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f);
+	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
 }
 
 // the values of HudDrawing: the scene's, with the view just drawn (the last scene's when it was shown again)
