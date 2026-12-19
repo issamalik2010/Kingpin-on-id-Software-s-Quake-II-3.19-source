@@ -21,8 +21,16 @@ that carries the build entry.
 | `int Key_StringToKeynum (char *str)` | `client/client.h` | A key name's number, -1 when there is none. |
 | `kpmodule_t`, `refmodule_t`, all members | `qcommon/kpmodule.h` | A module's calls for its engine part and its renderer part (KP-RFC 0001 section 8.2). The first member is the size the module was built with; a call added later is a new member at the end. |
 | `KPMODULE_INIT`, `REFMODULE_INIT` | `qcommon/kpmodule.h` | Sets that size: `const kpmodule_t EXAMPLE_EngineModule = { KPMODULE_INIT, .Startup = EXAMPLE_Startup };` |
+| `void Com_Printf (char *fmt, ...)` | `qcommon/qcommon.h` | Prints printf-formatted text to the console and the log. Engine part, main thread only. Text past 4095 characters is cut. Promised: the text is printed at most once; its log level, colour, and where it goes under a redirect or while a demo rewinds are not. It may be a macro: do not take its address, and do not define `KPLOG_AREA`. |
+| `cvar_t *Cvar_Get (char *var_name, char *value, int flags)`, with `CVAR_ARCHIVE`, `CVAR_USERINFO`, `CVAR_SERVERINFO`, `CVAR_NOSET` | `qcommon/qcommon.h`, `game/q_shared.h` | The variable of that name, created with `value` when absent. When it exists its value is kept and `flags` are added to its flags, never removed. NULL when it is absent and `value` is NULL, or when an info-flagged name or value has a character the info string refuses. Main thread; the module's own names only (KP-RFC 0001 section 9). `CVAR_LATCH` is not promised. |
+| `typedef void (*xcommand_t) (void)`; `void Cmd_AddCommand (char *cmd_name, xcommand_t function)`; `void Cmd_RemoveCommand (char *cmd_name)` | `qcommon/qcommon.h` | Registers or removes a console command. `cmd_name` must stay valid until the command is removed (it is not copied); `function` is not NULL. A name already in use is refused with a warning and nothing is registered. A module removes only commands it added. Main thread. |
+| `int Cmd_Argc (void)`; `char *Cmd_Argv (int arg)`; `char *Cmd_Args (void)` | `qcommon/qcommon.h` | The running command's arguments: their count, the command's name included; one argument (an empty string when out of range, never NULL); all of them after the name. Read only, and valid until the command returns or runs command text. |
+| `K_TAB` to `K_MWHEELRIGHT`, `K_PAUSE`: every `K_` name in the header | `client/keys.h`, through `client/client.h` | Key numbers, 0 to 255, with the values they have today. A printable key's number is its lower-case ASCII code. |
+| `extern refexport_t re` | `client/client.h` | The loaded renderer's table (its slots are frozen, KP-RFC 0001 section 4.1). A module reads it and calls a slot only when the slot is within `re.size` and not NULL; every slot is NULL while no renderer is loaded. It never writes to it, and keeps no slot's value across a load of the renderer (`RendererLoaded`). Main thread. |
 
 ## Provisional extension points
+
+A module's engine part includes `client/client.h`, which includes the header of every point the engine offers, and tests the points' `KP_HAVE_` macros there; it does not include a point's header directly (KP-RFC 0001 section 4.4).
 
 None offered yet. Each point, once offered, is listed here with its public header, whose comment is its contract
 (KP-RFC 0001 sections 7.2 and 7.3), and its `KP_HAVE_` macro (section 4.4).
@@ -134,5 +142,6 @@ None.
 
 Interface number 1. The build entry (`KP_DOWNSTREAM_DIRS`, `kp-downstream.cmake`, `kp_downstream_module`,
 `kp_downstream_identity`). Source-stable: `kpmodule_t`, `refmodule_t`, `KPMODULE_INIT`, `REFMODULE_INIT`,
-`Cbuf_AddText`, `Cmd_FromServer`, `Cvar_FindVar` with `cvar_t` (`string`, `value`), `Key_KeynumToString`,
+`Com_Printf`, `Cvar_Get` (with `CVAR_ARCHIVE`, `CVAR_USERINFO`, `CVAR_SERVERINFO`, `CVAR_NOSET`), `Cmd_AddCommand`,
+`Cmd_RemoveCommand`, `xcommand_t`, `Cmd_Argc`, `Cmd_Argv`, `Cmd_Args`, the `K_` key numbers, `re`,`Cbuf_AddText`, `Cmd_FromServer`, `Cvar_FindVar` with `cvar_t` (`string`, `value`), `Key_KeynumToString`,
 `Key_StringToKeynum`.

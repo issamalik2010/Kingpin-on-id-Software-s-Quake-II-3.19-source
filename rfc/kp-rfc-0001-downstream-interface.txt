@@ -355,17 +355,22 @@ Table of Contents
    or remove it in any release, with the notice Section 4.5 requires
    for a provisional point.
 
-   Each extension point has one macro, named "KP_HAVE_" and the
-   point's name as Section 7.3 gives it, in capitals with its words
-   joined by underscores: "KP_HAVE_FRAME_EVENTS" for frame events,
-   whatever the number of calls the point makes.  The point's public
-   header defines the macro from the release that offers the point,
-   provisional or promoted, and upstream removes it only when it
-   withdraws the point, so that a module can test for the point at
-   compile time and build without the feature when the point is
-   absent (Section 7.2, Absence).  The calls of the start-up list
-   (Section 8.2) have no such macro: a module cannot be built without
-   them.
+   Each extension point has one macro, named "KP_HAVE_" and the point's
+   name as Section 7.3 gives it, in capitals with its words joined by
+   underscores: "KP_HAVE_FRAME_EVENTS" for frame events, whatever the
+   number of calls the point makes.  The point's public header defines
+   the macro from the release that offers the point, provisional or
+   promoted, and upstream removes it only when it withdraws the point,
+   so that a module can test for the point at compile time and build
+   without the feature when the point is absent (Section 7.2, Absence).
+   A module's engine part tests the macros after including
+   "client/client.h", which includes the public header of every point
+   the engine offers; it does not include a point's header directly,
+   which would fail to compile once the point is withdrawn.  Each
+   point's header still compiles alone (Section 12).  The include point
+   of the renderer's points is named with the first of them.  The calls
+   of the start-up list (Section 8.2) have no such macro: a module
+   cannot be built without them.
 
    Upstream offers extension points early and provisional, before the
    upstream component behind them is built, because an extension
@@ -582,7 +587,9 @@ Table of Contents
       calls of Section 8.2, and uses what it registered at any later
       time through what the registration returned.  A registration made
       outside the modules' calls is upstream's own: it belongs to no
-      module and is not removed at a module's Shutdown call.
+      module and is not removed at a module's Shutdown call.  Upstream
+      does not detect a module's registration made outside its calls;
+      such a registration outlives the module.
 
    Order:  Where an extension point admits several registrants, upstream
       fixes the order in which they are called and documents it.  Unless
@@ -655,11 +662,13 @@ Table of Contents
       Upstream MUST NOT place an extension point inside a loop over
       samples, vertices or particles.
 
-   Detach:  A registrant can be removed by the module that made it.
-      At the module's Shutdown call upstream removes every registrant
-      the module still has.  A registrant in the renderer does not
-      outlive the renderer library: when the renderer restarts, the
-      module's renderer part registers again in its own Startup call.
+   Detach:  A registrant can be removed by the module that made it.  At
+      the module's Shutdown call upstream removes every registrant the
+      module still has, after the call returns and without calling it:
+      upstream makes no call to a module after its Shutdown call.  A
+      registrant in the renderer does not outlive the renderer library:
+      when the renderer restarts, the module's renderer part registers
+      again in its own Startup call.
 
    Absence:  A module MUST work, without the feature that needs it,
       when an extension point it would use is absent from the upstream
@@ -1353,10 +1362,9 @@ Appendix A.  Example
 
    KPMODULE_INIT sets the structure's size; the calls the module does
    not provide are null.  Cvar_Get, Cmd_AddCommand, Cmd_RemoveCommand
-   and Com_Printf are the engine's existing functions.  Unless the
-   source-stable list names them they are internal, and the module
-   uses them at its own risk.  Every name the module introduces
-   begins with its prefix.  The module edits no upstream file.
+   and Com_Printf are on the source-stable list, so the module uses no
+   internal function.  Every name the module introduces begins with its
+   prefix.  The module edits no upstream file.
 
    The start of a downstream build's engine, with the modules
    "example" and "example_second" named in that order:
@@ -1417,6 +1425,16 @@ Appendix B.  Open Issues
          members string and value), Key_KeynumToString and
          Key_StringToKeynum are on the list; the other candidates are
          still open.
+         Resolved (2026-12-19): the calls a module needs in order to
+         exist join the list: Com_Printf, Cvar_Get with the flags
+         CVAR_ARCHIVE, CVAR_USERINFO, CVAR_SERVERINFO and CVAR_NOSET,
+         Cmd_AddCommand, Cmd_RemoveCommand and xcommand_t, Cmd_Argc,
+         Cmd_Argv and Cmd_Args; the key numbers K_*; and the engine's
+         renderer table re, read and called only through a slot that
+         is not null.  Each entry states what is promised and what is
+         not.  The console sink of the log and the client-side calls
+         for prediction, world queries and temporary entities stay
+         candidates for later.
 
    B.2.  Names of the build input and the build file.  Section 8.1
          fixes neither; Appendix A uses "KP_DOWNSTREAM_DIRS",
@@ -1703,5 +1721,10 @@ Appendix C.  Change Log
    8.2).  A module registers only in its calls; a registration outside
    them is upstream's own (Section 7.2, Registration).  A recording
    registrant MAY live in upstream's test host where the example cannot
-   run a point (Section 12).  The second module of Appendix A has a name
-   under the prefix.
+   run a point (Section 12).  The calls a module needs in order to
+   exist, the key numbers and the renderer table join the source-stable
+   list (B.1).  A module tests the KP_HAVE_ macros through
+   "client/client.h" (Section 4.4).  Upstream makes no call to a module
+   after its Shutdown call, and does not detect a registration made
+   outside a module's calls (Section 7.2).  The second module of
+   Appendix A has a name under the prefix.
