@@ -54,6 +54,8 @@ GREETING = "example_greeting"  # the example module's console variable
 DEFAULTS = ("example_default.cfg", f"set {GREETING} 7\n")  # its defaults file and what it sets
 PLAYER = 9  # what the player's config.cfg sets, which wins over the defaults file
 DEMO = "kpdm.dm2"  # a demo that only registers a map (demo())
+DEMO_ENDED = "kpdm: the demo has ended"  # echoed by kpdm.cfg, which the demo's end runs
+ENGINE_RUN_TIMEOUT = 120  # seconds, inside the tests' CTest timeout: the engine is stopped before this script
 DEMO_MAP = "maps/gen_rooms.bsp"  # a map of the replay tests' content
 # the calls each module leaves out (a member may be NULL)
 LEFT_OUT = {"example_second": {"renderer", "mapregistering", "r_assetsources", "r_mapregistering"}}
@@ -173,8 +175,9 @@ def dedicated(a: argparse.Namespace, modules: list[str]) -> int:
 
 
 def engine(a: argparse.Namespace, modules: list[str]) -> int:
-    from play import run_engine  # noqa: PLC0415
+    import play  # noqa: PLC0415
 
+    play.ENGINE_TIMEOUT = ENGINE_RUN_TIMEOUT  # run_engine kills the engine after this, before CTest kills this script
     out = Path(a.out)
     gl = bool(a.gl_driver)  # the real renderer on Mesa, with the renderer parts, or the null renderer, without them
     if gl:
@@ -187,16 +190,20 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
     defaults = out / DEFAULTS[0]  # no config.cfg: the defaults file's value holds
     defaults.write_text(DEFAULTS[1])
     (out / DEMO).write_bytes(demo())
-    (out / "kpdm.cfg").write_text("killserver\ngame kpdm_other\nwait\nquit\n")
+    (out / "kpdm.cfg").write_text(f"echo {DEMO_ENDED}\nkillserver\ngame kpdm_other\nwait\nquit\n")
     files = ((defaults, f"main/{DEFAULTS[0]}"), (out / DEMO, f"main/demos/{DEMO}"), (out / "kpdm.cfg", "main/kpdm.cfg"))
     settings = ("ip 127.0.0.1",)
     if gl:
         settings += (f"gl_driver {Path(a.gl_driver).resolve().as_posix()}", "vid_fullscreen 0", "gl_mode 3")
-    code = run_engine(a, cfg, out, files=files, settings=settings)
     log = out / "console.log"
+    log.unlink(missing_ok=True)  # run_engine copies the engine's log here only when there is one
+    code = play.run_engine(a, cfg, out, files=files, settings=settings)
     lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
     if code != 0:
         print(f"modules engine: FAIL: the engine ended with {code} (see {log})")
+        return 1
+    if not any(DEMO_ENDED in line for line in lines):
+        print(f"modules engine: FAIL: the demo did not reach its end, so no map was registered (see {log})")
         return 1
     if not modules and not unknown(lines):
         print(f"modules engine: FAIL: a build without modules knows {COMMAND} (see {log})")
