@@ -102,7 +102,7 @@ void V_AddEntity (entity_t *ent)
 
 int KP_SceneAddEntity (const entity_t *ent)
 {
-	if (!KP_FrameEventsInScene () || r_numentities >= MAX_ENTITIES)
+	if (!ent || !KP_FrameEventsInScene () || r_numentities >= MAX_ENTITIES)
 		return 0;
 	r_entities[r_numentities] = *ent;
 	r_entities[r_numentities].anim = 0;

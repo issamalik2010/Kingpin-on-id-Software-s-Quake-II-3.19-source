@@ -144,6 +144,13 @@ static int Count_Lines (const char *what)
 	return n;
 }
 
+static void test_null_events (void)
+{
+	Fake_Reset ();
+	TEST_CHECK (KP_FrameEventsAdd (NULL, NULL) == 0);
+	TEST_CHECK (Count_Lines ("no events is refused") == 1);
+}
+
 static void test_full (void)
 {
 	int		h[64], n, i;
@@ -731,6 +738,7 @@ TEST_LIST = {
 	{ "order", test_order },
 	{ "null_members", test_null_members },
 	{ "values_passed", test_values_passed },
+	{ "null_events", test_null_events },
 	{ "full", test_full },
 	{ "upstream_first", test_upstream_first },
 	{ "remove_not_upstream", test_remove_not_upstream },

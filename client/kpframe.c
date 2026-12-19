@@ -99,6 +99,11 @@ static int Add (regtable_t *t, const kpframeevents_t *events, void *user)
 	void	(*hud) (void *, const kpframe_t *);
 	int		side, ev;
 
+	if (!events)
+	{
+		Com_Printf ("frame events: a registration of no events is refused\n");
+		return 0;
+	}
 	if (events->size < (int)CALL_END (SceneAssembling) || events->size > (int)sizeof (*events))
 	{
 		Com_Printf ("frame events: a registration of size %i is refused (%i to %i)\n", events->size,

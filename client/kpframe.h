@@ -143,11 +143,11 @@ typedef struct
 // begins a kpframeevents_t: { KPFRAMEEVENTS_INIT, .SceneAssembled = F }
 #define KPFRAMEEVENTS_INIT	.size = (int)sizeof (kpframeevents_t)
 
-int		KP_FrameEventsAdd (const kpframeevents_t *events, void *user);	// a handle above 0; 0 when refused (a line is printed)
+int		KP_FrameEventsAdd (const kpframeevents_t *events, void *user);	// a handle above 0; 0 when refused (a line is printed), also for no events (NULL)
 void	KP_FrameEventsRemove (int handle);	// not called again; a handle that is not registered is ignored
 
 struct entity_s;
-int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and SceneAssembled only: a copy goes into the scene's list, its anim and drawn cleared; 1 added, 0 refused (outside those events, or the list is full)
+int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and SceneAssembled only: a copy goes into the scene's list, its anim and drawn cleared; 1 added, 0 refused (outside those events, no entity (NULL), or the list is full)
 
 // ---- internal: not part of the extension point; may change at any time without an entry in DOWNSTREAM.md ----
 
