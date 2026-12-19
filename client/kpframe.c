@@ -123,6 +123,11 @@ int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
 
 int KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user)
 {
+	if (KP_ModuleCalling () >= 0)
+	{
+		Com_Printf ("frame events: upstream's registration is refused inside a module's call\n");
+		return 0;
+	}
 	return Add (&tables[0], events, user);
 }
 

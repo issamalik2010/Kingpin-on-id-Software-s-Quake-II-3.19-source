@@ -85,7 +85,7 @@ See the GNU General Public License for more details.
  * up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
- * Provisional: these declarations can change with an entry in the change section of DOWNSTREAM.md and no transition
+ * Provisional: the declarations above the block marked internal can change with an entry in the change section of DOWNSTREAM.md and no transition
  * period.
  */
 #ifndef KPFRAME_H
@@ -146,8 +146,11 @@ void	KP_FrameEventsRemove (int handle);	// not called again; a handle that is no
 struct entity_s;
 int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and SceneAssembled only: a copy goes into the scene's list, its anim and drawn cleared; 1 added, 0 refused (outside those events, or the list is full)
 
+// ---- internal: not part of the extension point; may change at any time without an entry in DOWNSTREAM.md ----
+
 // the client's side: upstream's own registrants (up to 4, apart from the modules' 16, so a full table of modules cannot
-// refuse them); the same as KP_FrameEventsAdd, and called before the modules' at each event
+// refuse them); the same as KP_FrameEventsAdd, and called before the modules' at each event. Refused, with one line
+// printed and 0 returned, inside a module's call, so that a module cannot take upstream's places.
 int		KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user);
 
 // the client's side: the moments that fire the events (cl_view.c, cl_scrn.c); not for modules. HudDrawing is two

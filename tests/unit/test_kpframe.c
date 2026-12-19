@@ -239,6 +239,26 @@ static void test_remove_not_upstream (void)
 	TEST_CHECK (!strcmp (ev_log, "a"));
 }
 
+// a module's call cannot register upstream's: refused with one line, nothing registered
+static void test_upstream_refused_in_module (void)
+{
+	kpframe_t	f;
+	int		h;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	fake_module_calling = 2;
+	TEST_CHECK (Add_Upstream (0) == 0);
+	TEST_CHECK (Count_Lines ("upstream's registration is refused") == 1);
+	fake_module_calling = -1;
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!ev_log[0]);
+	h = Add_Upstream (1);
+	TEST_CHECK (h > 0);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "b"));
+}
+
 // the two tables are full apart: modules cannot take upstream's places, nor upstream the modules'
 static void test_upstream_capacity (void)
 {
@@ -671,6 +691,7 @@ TEST_LIST = {
 	{ "full", test_full },
 	{ "upstream_first", test_upstream_first },
 	{ "remove_not_upstream", test_remove_not_upstream },
+	{ "upstream_refused_in_module", test_upstream_refused_in_module },
 	{ "upstream_capacity", test_upstream_capacity },
 	{ "add_during_event", test_add_during_event },
 	{ "remove_during_event", test_remove_during_event },
