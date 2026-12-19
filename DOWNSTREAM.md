@@ -133,4 +133,5 @@ Interface number 1. The build entry (`KP_DOWNSTREAM_DIRS`, `kp-downstream.cmake`
 `Cmd_RemoveCommand`, `xcommand_t`, `Cmd_Argc`, `Cmd_Argv`, `Cmd_Args`, the `K_` key numbers, `re`,`Cbuf_AddText`, `Cmd_FromServer`, `Cvar_FindVar` with `cvar_t` (`string`, `value`), `Key_KeynumToString`,
 `Key_StringToKeynum`.
 
-Provisional: frame events (`client/kpframe.h`, `KP_HAVE_FRAME_EVENTS`).
+Provisional: frame events (`client/kpframe.h`, `KP_HAVE_FRAME_EVENTS`); the header adds one exception to the agreed text: SceneAssembling and SceneAssembled come
+none while a game is paused, except the one rebuild a video change forces.

@@ -28,8 +28,8 @@ See the GNU General Public License for more details.
  *                    a frame whose drawing was skipped (the screen is disabled), and once for a stereo frame, not once
  *                    for each eye.
  * A frame event is a notification: the registrant cannot stop the frame or the other registrants. SceneAssembling and
- * SceneAssembled come once for each scene built, so none while a game is paused and two in a stereo frame; HudDrawing
- * comes each time the view is drawn, a paused game included.
+ * SceneAssembled come once for each scene built, so none while a game is paused, except the one rebuild a video change
+ * forces, and two in a stereo frame; HudDrawing comes each time the view is drawn, a paused game included.
  * A scene is built while a game is drawn and not paused (a paused game shows its last scene again; a video change
  * forces one rebuild). A view is drawn while a game is on the screen, paused or not, the console over it included;
  * not under a loading plaque over black, a cinematic or the main menu (which also covers a game the menu paused), and
