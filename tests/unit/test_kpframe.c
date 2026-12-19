@@ -205,14 +205,38 @@ static void test_upstream_first (void)
 		TEST_CHECK (!strcmp (ev_log, ev == KP_HUDDRAWING_AFTERSTATUS ? "" : "cdab"));
 		TEST_CHECK (KP_FrameEventsHas (ev) == (ev != KP_HUDDRAWING_AFTERSTATUS));
 	}
-	KP_FrameEventsRemove (h[2]);
+	KP_FrameEventsRemove (h[2]);		// upstream's registrants cannot be removed, by a handle or any other way
+	KP_FrameEventsRemove (h[3]);
 	Fire_Clear (KP_SCENEASSEMBLED, &f);
-	TEST_CHECK (!strcmp (ev_log, "dab"));
+	TEST_CHECK (!strcmp (ev_log, "cdab"));
 	KP_FrameEventsRemove (h[1]);
 	Fire_Clear (KP_SCENEASSEMBLED, &f);
-	TEST_CHECK (!strcmp (ev_log, "da"));
-	Remove_All (h, 4);
-	TEST_CHECK (!KP_FrameEventsHas (KP_SCENEASSEMBLED));
+	TEST_CHECK (!strcmp (ev_log, "cda"));
+	KP_FrameEventsRemove (h[0]);
+	Fire_Clear (KP_SCENEASSEMBLED, &f);
+	TEST_CHECK (!strcmp (ev_log, "cd"));
+	TEST_CHECK (KP_FrameEventsHas (KP_SCENEASSEMBLED));
+}
+
+// a module's call to KP_FrameEventsRemove with a small handle that upstream's registrant has is ignored
+static void test_remove_not_upstream (void)
+{
+	kpframe_t	f;
+	int		hu, hm;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	hu = Add_Upstream (0);
+	hm = Add_Letter (1);
+	TEST_CHECK (hu > 0 && hm > hu);
+	fake_module_calling = 0;
+	KP_FrameEventsRemove (hu);
+	fake_module_calling = -1;
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "ab"));
+	KP_FrameEventsRemove (hm);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "a"));
 }
 
 // the two tables are full apart: modules cannot take upstream's places, nor upstream the modules'
@@ -240,12 +264,13 @@ static void test_upstream_capacity (void)
 	TEST_CHECK (Add_Letter (0) == 0);
 	Fire_Clear (KP_FRAMEDRAWN, &f);
 	TEST_CHECK (!strcmp (ev_log, "qrstabcdefghijklmnop"));
-	KP_FrameEventsRemove (hu[1]);			// a removal frees a place in upstream's table only
+	KP_FrameEventsRemove (hu[1]);			// upstream's places are not freed
+	TEST_CHECK (Add_Upstream (25) == 0);
 	TEST_CHECK (Add_Letter (0) == 0);
-	hu[1] = Add_Upstream (25);
-	TEST_CHECK (hu[1] > 0);
-	Remove_All (hm, 16);
-	Remove_All (hu, 4);
+	KP_FrameEventsRemove (hm[1]);			// a module's removal frees a place in the modules' table only
+	TEST_CHECK (Add_Upstream (25) == 0);
+	TEST_CHECK (Add_Letter (25) > 0);
+	TEST_CHECK (Add_Letter (0) == 0);
 }
 
 static int	adder_handle;
@@ -439,10 +464,12 @@ static void test_detach (void)
 	TEST_CHECK (!strcmp (ev_log, "ecd"));
 	fake_detach (1);
 	Fire_Clear (KP_FRAMEDRAWN, &f);
-	TEST_CHECK (!strcmp (ev_log, "ed"));		// the unattached and upstream's stay until removed by handle
+	TEST_CHECK (!strcmp (ev_log, "ed"));		// the unattached stays until removed by handle, upstream's always
 	KP_FrameEventsRemove (h[3]);
-	KP_FrameEventsRemove (i);
-	TEST_CHECK (!KP_FrameEventsHas (KP_FRAMEDRAWN));
+	KP_FrameEventsRemove (i);					// upstream's stays
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!strcmp (ev_log, "e"));
+	TEST_CHECK (KP_FrameEventsHas (KP_FRAMEDRAWN));
 	KP_FrameEventsRemove (h[2]);
 	KP_FrameEventsRemove (h[1]);
 	KP_FrameEventsRemove (h[0]);
@@ -643,6 +670,7 @@ TEST_LIST = {
 	{ "values_passed", test_values_passed },
 	{ "full", test_full },
 	{ "upstream_first", test_upstream_first },
+	{ "remove_not_upstream", test_remove_not_upstream },
 	{ "upstream_capacity", test_upstream_capacity },
 	{ "add_during_event", test_add_during_event },
 	{ "remove_during_event", test_remove_during_event },

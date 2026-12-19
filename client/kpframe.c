@@ -128,19 +128,17 @@ int KP_FrameEventsAddUpstream (const kpframeevents_t *events, void *user)
 
 void KP_FrameEventsRemove (int handle)
 {
-	int		i, t;
+	int		i;
 
+	// the modules' table only: upstream's registrants are not removed
 	if (handle <= 0)
 		return;
-	for (t = 0; t < 2; t++)
+	for (i = 0; i < tables[1].num; i++)
 	{
-		for (i = 0; i < tables[t].num; i++)
+		if (tables[1].reg[i].handle == handle)
 		{
-			if (tables[t].reg[i].handle == handle)
-			{
-				tables[t].reg[i].handle = 0;
-				return;
-			}
+			tables[1].reg[i].handle = 0;
+			return;
 		}
 	}
 }

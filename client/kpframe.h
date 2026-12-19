@@ -76,7 +76,8 @@ See the GNU General Public License for more details.
  * the client's own.
  * Changes during an event: a registrant added during an event is first called at the next event; one removed is not
  * called again, in this event or later.
- * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. After a module's Shutdown call upstream
+ * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned; a handle is removed only by the module's
+ * own call or its Shutdown, and upstream's registrants cannot be removed. After a module's Shutdown call upstream
  * removes the module's registrants that are left, so that a module need not remove them there. A registrant that
  * belongs to no module is removed only by KP_FrameEventsRemove.
  * Registrants stay across a renderer restart and a map change.
