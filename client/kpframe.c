@@ -16,6 +16,8 @@ See the GNU General Public License for more details.
 #include "../qcommon/qcommon.h"
 #include "kpframe.h"
 
+#define KPLOG_AREA	LA_CLIENT		// this file's prints are in this log area (qcommon.h, kplog.h)
+
 #define MAX_REGISTRANTS		16	// modules'
 #define MAX_UPSTREAM		4	// upstream's own, apart from the modules' so that a full table of modules cannot refuse them
 
@@ -77,13 +79,18 @@ static void Compact (regtable_t *t)
 // a module's Shutdown has ended: its registrants are removed (KP_ModulesAddDetach)
 static void RemoveModule (int module)
 {
-	int		i;
+	int		i, n = 0;
 
 	for (i = 0; i < tables[1].num; i++)
 	{
 		if (tables[1].reg[i].handle && tables[1].reg[i].module == module)
+		{
 			Drop (&tables[1], &tables[1].reg[i]);
+			n++;
+		}
 	}
+	if (n > 0)
+		Com_DPrintf ("frame events: %d registrations of module %d removed\n", n, module);
 }
 
 static int Add (regtable_t *t, const kpframeevents_t *events, void *user)

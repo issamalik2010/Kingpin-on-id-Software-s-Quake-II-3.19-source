@@ -45,13 +45,14 @@ See the GNU General Public License for more details.
  * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
  * next registrant and the status display draw at the HUD's scale.
  *
- * Registration: KP_FrameEventsAdd, from one of its start-up list calls (Startup) or upstream's own initialisation
- * (KP_FrameEventsAddUpstream), with the struct begun by KPFRAMEEVENTS_INIT. The table keeps a copy. A registration made
- * during one of a module's start-up list calls belongs to that module; one made outside the modules' calls is accepted
- * and belongs to no module, as upstream's own do. A member that does not lie within size reads as NULL (hudside
- * as KP_HUD_BEFORESTATUS), and a NULL call is not made. Refused, with one line printed and 0 returned: a size below
- * the end of SceneAssembling or above sizeof (kpframeevents_t), a HudDrawing whose hudside is not a KP_HUD_* value,
- * and any registration while the table is full.
+ * Registration: KP_FrameEventsAdd, with the struct begun by KPFRAMEEVENTS_INIT. The table keeps a copy. A module makes
+ * its registrations in its start-up-list calls (KP-RFC 0001 section 8.2) and uses what it registered later through the
+ * handle; a registration made outside the modules' calls is upstream's own: it belongs to no module and is not removed
+ * at a module's Shutdown call (the test host's recorders, registered by a console command, are upstream's own in this
+ * sense). A member that does not lie within size reads as NULL (hudside as KP_HUD_BEFORESTATUS), and a NULL call is
+ * not made. Refused, with one line printed and 0 returned: a size below the end of SceneAssembling or above
+ * sizeof (kpframeevents_t), a HudDrawing whose hudside is not a KP_HUD_* value, and any registration while the table
+ * is full.
  * Order: upstream's own registrants (the view-weapon casings) are called first at each event, so a module's
  * SceneAssembled sees the casings in the scene; then the modules' registrants, in the order they registered. The two
  * sides of HudDrawing are two events, the one before the status display first. A registrant cannot stop the frame or
@@ -79,15 +80,16 @@ See the GNU General Public License for more details.
  * called again, in this event or later.
  * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned; a handle is removed only by the module's
  * own call or its Shutdown, and upstream's registrants cannot be removed. After a module's Shutdown call upstream
- * removes the module's registrants that are left, so that a module need not remove them there. A registrant that
- * belongs to no module is removed only by KP_FrameEventsRemove.
+ * removes the module's registrants that are left, so that a module need not remove them there; with the log at debug
+ * level it prints one line for each module that had any. A registrant that belongs to no module is removed only by
+ * KP_FrameEventsRemove.
  * Registrants stay across a renderer restart and a map change.
  * Cost when unused: one test of a count for each event (the registrants, the modules' and upstream's, that have a call
  * for it); FrameDrawn and a side of HudDrawing with no registrant set up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
- * Provisional: the declarations above the block marked internal can change with an entry in the change section of DOWNSTREAM.md and no transition
- * period.
+ * Provisional: the declarations above the block marked internal can change with an entry in the change section of
+ * DOWNSTREAM.md and no transition period.
  */
 #ifndef KPFRAME_H
 #define KPFRAME_H
