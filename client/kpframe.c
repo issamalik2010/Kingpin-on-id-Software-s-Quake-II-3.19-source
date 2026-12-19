@@ -81,6 +81,7 @@ int KP_FrameEventsAdd (const kpframeevents_t *events, void *user)
 	r->call[KP_SCENEASSEMBLED] = CALL_OF (events, SceneAssembled);
 	r->call[KP_HUDDRAWING_BEFORESTATUS] = side == KP_HUD_BEFORESTATUS ? hud : NULL;
 	r->call[KP_HUDDRAWING_AFTERSTATUS] = side == KP_HUD_AFTERSTATUS ? hud : NULL;
+	r->call[KP_FRAMEDRAWN] = CALL_OF (events, FrameDrawn);
 	r->user = user;
 	r->handle = ++last_handle;
 	return r->handle;

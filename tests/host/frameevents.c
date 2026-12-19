@@ -15,7 +15,8 @@ See the GNU General Public License for more details.
 // the client's frame events (client/kpframe.h) as the scenes see them: host_frameevents registers two observers, A and
 // B, that count the events and check their order, and prints what they saw since the last print. A registers its
 // HudDrawing after the status display and B before it, so that the scene events show registration order (A first) and
-// HudDrawing the side (B first). Nothing registers until the command says so, so the other scenes run as they did.
+// HudDrawing the side (B first); only B has FrameDrawn. Nothing registers until the command says so, so the other scenes
+// run as they did.
 #include "../../client/client.h"
 #include "host.h"
 
@@ -24,7 +25,7 @@ See the GNU General Public License for more details.
 // what an observer counts
 typedef struct
 {
-	int		assembling, assembled, hud;
+	int		assembling, assembled, hud, drawn;
 } counts_t;
 
 static int			handle_a, handle_b;
@@ -47,6 +48,7 @@ static int	open_eye = -1;			// the eye whose SceneAssembling has no SceneAssembl
 static int	scene_framecount = -1;	// the framecount of the last scene event
 static int	scene_eye = -1;			// the eye of the last scene, until a HudDrawing has seen it
 static int	scene_epoch = -1;		// the epoch of the last scene
+static int	last_drawn = -1;		// the framecount of the last FrameDrawn
 
 static void Fail (const char *what)
 {
@@ -126,6 +128,26 @@ static void HudDrawing_B (void *user, const kpframe_t *frame)
 		re.DrawFill (0, 0, 8, 8, 1);
 }
 
+// once per client frame, whatever is on the screen; it has the frame-wide values only, and no entity is added in it
+static void FrameDrawn_B (void *user, const kpframe_t *frame)
+{
+	entity_t	ent;
+
+	count_b.drawn++;
+	if (frame->frame_ms < 0)
+		Fail ("frame_ms below 0");
+	if (frame->eye || frame->width || frame->height || frame->hud_width || frame->screen_width || frame->vieworg[0])
+		Fail ("FrameDrawn has a scene, view or HUD value");
+	if (open_eye >= 0)
+		Fail ("FrameDrawn inside a scene");
+	if (frame->framecount <= last_drawn)
+		Fail ("framecount did not go up");
+	last_drawn = frame->framecount;
+	memset (&ent, 0, sizeof(ent));
+	if (KP_SceneAddEntity (&ent))
+		outside++;
+}
+
 static void HudDrawing_A (void *user, const kpframe_t *frame)
 {
 	// after the status display, so after B, which draws before it
@@ -176,7 +198,7 @@ static void SceneAssembled_A (void *user, const kpframe_t *frame)
 static const kpframeevents_t	events_a = { KPFRAMEEVENTS_INIT, .SceneAssembling = SceneAssembling_A, .SceneAssembled = SceneAssembled_A,
 	.HudDrawing = HudDrawing_A, .hudside = KP_HUD_AFTERSTATUS };
 static const kpframeevents_t	events_b = { KPFRAMEEVENTS_INIT, .SceneAssembling = SceneAssembling_B, .SceneAssembled = SceneAssembled_B,
-	.HudDrawing = HudDrawing_B, .hudside = KP_HUD_BEFORESTATUS };
+	.HudDrawing = HudDrawing_B, .hudside = KP_HUD_BEFORESTATUS, .FrameDrawn = FrameDrawn_B };
 
 static void Reset (void)
 {
@@ -197,7 +219,7 @@ static void Observers_On (void)
 	KP_FrameEventsRemove (handle_b);
 	Reset ();
 	broken = 0;
-	open_eye = scene_framecount = scene_eye = scene_epoch = -1;
+	open_eye = scene_framecount = scene_eye = scene_epoch = last_drawn = -1;
 	box_model = re.RegisterModel (BOX_MODEL);
 	box_epoch = cls.epoch;
 	handle_a = KP_FrameEventsAdd (&events_a, NULL);
@@ -216,9 +238,9 @@ static void Summary (void)
 	if (handle_a && (count_a.assembling != count_b.assembling || count_a.assembled != count_b.assembled
 		|| count_a.hud != count_b.hud))
 		Fail ("A and B were called a different number of times");
-	Com_Printf ("host_frameevents assembling %d assembled %d hud %d flags %d epoch %d eyes %d order %s added %d refused %d "
+	Com_Printf ("host_frameevents assembling %d assembled %d hud %d drawn %d flags %d epoch %d eyes %d order %s added %d refused %d "
 		"outside %d screen %dx%d hud %dx%d scale %g\n",
-		count_b.assembling, count_b.assembled, count_b.hud, flags_seen, epoch_seen, eyes_seen,
+		count_b.assembling, count_b.assembled, count_b.hud, count_b.drawn, flags_seen, epoch_seen, eyes_seen,
 		order_bad ? "bad" : "ab", added, refused, outside, screen_w, screen_h, hud_w, hud_h, hud_scale);
 	Reset ();
 }

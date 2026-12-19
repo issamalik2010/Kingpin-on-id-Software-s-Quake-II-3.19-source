@@ -15,14 +15,17 @@ See the GNU General Public License for more details.
 /*
  * kpframe.h: the client's frame events (provisional).
  *
- * A module registers to be called at three moments of the client's frame:
+ * A module registers to be called at four moments of the client's frame:
  *   SceneAssembling  once per scene built: the scene is cleared and the clock fitted to the snapshots; the client has
  *                    added none of its entities, particles and lights yet;
  *   SceneAssembled   once per scene built: the client's entities are in the scene and the view is known; the list is
  *                    not yet counted, sorted and rendered;
  *   HudDrawing       once per view drawn: the view is drawn, the console and the menus are not yet; the registrant
  *                    draws in two dimensions through the renderer's table, before the client's status display (status
- *                    bar, layout, inventory), which then draws over it, or after it, as its hudside says.
+ *                    bar, layout, inventory), which then draws over it, or after it, as its hudside says;
+ *   FrameDrawn       once per client frame: the frame is drawn and the sound is not yet mixed. It comes also when no
+ *                    game is shown (in a menu, in a loading plaque, in the console, with no game, while paused) and
+ *                    once for a stereo frame, not once for each eye.
  * A scene is built while a game is drawn and not paused (a paused game shows its last scene again; a video change
  * forces one rebuild). A view is drawn while a game is on the screen, paused or not, the console over it included;
  * not under a loading plaque over black, a cinematic or the main menu (which also covers a game the menu paused), and
@@ -31,7 +34,7 @@ See the GNU General Public License for more details.
  * game draws one more pass outside the client's frame, with that frame's framecount.
  *
  * Entities: KP_SceneAddEntity adds a whole entity in SceneAssembling and SceneAssembled, and refuses one in
- * HudDrawing and outside the events. No index is returned (the list is sorted after SceneAssembled), and models and
+ * HudDrawing, in FrameDrawn and outside the events. No index is returned (the list is sorted after SceneAssembled), and models and
  * skins must come from the current renderer.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels.
@@ -43,11 +46,14 @@ See the GNU General Public License for more details.
  * and any registration while the table is full.
  * Order: within each event, the order of registration; the two sides of HudDrawing are two events, the one before the
  * status display first. A registrant cannot stop the frame or the registrants after it.
- * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled once its state is in place.
+ * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their state is
+ * in place.
  * Threads: the main thread only.
  * Errors: a registrant never ends by Com_Error, its own or one raised by an upstream function it calls; it prints its
  * problem once and leaves its feature off.
- * Arguments: user is the registrant's, handed back unchanged. frame is the caller's and valid for the call only.
+ * Arguments: user is the registrant's, handed back unchanged. frame is the caller's and valid for the call only. In
+ * FrameDrawn it has the frame-wide fields (framecount to frame_exact_ms); eye, lerpfrac, gravity and the view and HUD
+ * fields are zero.
  * time, lerpfrac, gravity, the view and the fields of view came from a server or a demo, as did the scene's
  * entities: they are values, never indexes or sizes, until the registrant has checked them. The other fields are
  * the client's own.
@@ -56,7 +62,7 @@ See the GNU General Public License for more details.
  * Detach: KP_FrameEventsRemove with the handle KP_FrameEventsAdd returned. Upstream is to remove a module's remaining
  * registrants at its Shutdown call once the start-up list calls modules; until then a module removes its own there.
  * Registrants stay across a renderer restart and a map change.
- * Cost when unused: one test of the count for each event; a side of HudDrawing with no registrant sets up nothing.
+ * Cost when unused: one test of the count for each event (FrameDrawn: one test in the frame); a side of HudDrawing with no registrant sets up nothing.
  * Absence: KP_HAVE_FRAME_EVENTS is defined while these events exist.
  *
  * Provisional: these declarations can change with a changelog entry and no transition period.
@@ -84,11 +90,11 @@ typedef struct
 	int		eye;				// 0; 1 for the second eye of a stereo frame
 	float	lerpfrac;			// between the last two snapshots, 0 to 1
 	int		gravity;			// the player's gravity as the server sent it (0: the game's default)
-	// SceneAssembled and HudDrawing (zero in SceneAssembling); in HudDrawing the view just drawn
+	// SceneAssembled and HudDrawing (zero in SceneAssembling and FrameDrawn); in HudDrawing the view just drawn
 	float	vieworg[3], forward[3], right[3], up[3];
 	float	fov_x, fov_y, gun_fov_y;
 	int		x, y, width, height;	// the view's rectangle in pixels
-	// HudDrawing (zero in the scene events)
+	// HudDrawing (zero in the other events)
 	int		screen_width, screen_height;	// in pixels
 	int		hud_width, hud_height;			// the screen in the HUD's units, which this call's 2D drawing uses
 	float	hud_scale;						// pixels per HUD unit, 1 or more
@@ -107,6 +113,7 @@ typedef struct
 	void	(*SceneAssembled) (void *user, const kpframe_t *frame);
 	void	(*HudDrawing) (void *user, const kpframe_t *frame);
 	int		hudside;			// kphudside_t: where HudDrawing is called
+	void	(*FrameDrawn) (void *user, const kpframe_t *frame);	// after hudside: a module built before it has a smaller size
 } kpframeevents_t;
 
 // begins a kpframeevents_t: { KPFRAMEEVENTS_INIT, .SceneAssembled = F }
@@ -126,6 +133,7 @@ typedef enum
 	KP_SCENEASSEMBLED,
 	KP_HUDDRAWING_BEFORESTATUS,
 	KP_HUDDRAWING_AFTERSTATUS,
+	KP_FRAMEDRAWN,
 	KP_NUMFRAMEEVENTS
 } kpframeevent_t;
 

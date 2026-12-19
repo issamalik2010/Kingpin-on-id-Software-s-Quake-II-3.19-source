@@ -47,7 +47,8 @@ static char	letters[] = "abcdefghijklmnopqrstuvwxyz";
 
 static int Add_Letter (int i)
 {
-	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembling = Letter, .SceneAssembled = Letter, .HudDrawing = Letter };
+	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembling = Letter, .SceneAssembled = Letter, .HudDrawing = Letter,
+		.FrameDrawn = Letter };
 
 	return KP_FrameEventsAdd (&e, &letters[i]);
 }
@@ -56,7 +57,7 @@ static int Add_Letter (int i)
 static int Add_Letter_After (int i)
 {
 	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembling = Letter, .SceneAssembled = Letter, .HudDrawing = Letter,
-		.hudside = KP_HUD_AFTERSTATUS };
+		.hudside = KP_HUD_AFTERSTATUS, .FrameDrawn = Letter };
 
 	return KP_FrameEventsAdd (&e, &letters[i]);
 }
@@ -105,6 +106,8 @@ static void test_null_members (void)
 	TEST_CHECK (!ev_log[0]);
 	Fire_Clear (KP_HUDDRAWING_BEFORESTATUS, &f);
 	TEST_CHECK (!strcmp (ev_log, "a"));
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!ev_log[0]);
 	KP_FrameEventsRemove (h);
 }
 
@@ -270,7 +273,7 @@ static void test_in_scene (void)
 {
 	kpframe_t	f;
 	int		ev[KP_NUMFRAMEEVENTS] = { KP_SCENEASSEMBLING, KP_SCENEASSEMBLED, KP_HUDDRAWING_BEFORESTATUS,
-		KP_HUDDRAWING_AFTERSTATUS };
+		KP_HUDDRAWING_AFTERSTATUS, KP_FRAMEDRAWN };
 	int		i;
 
 	Fake_Reset ();
@@ -286,6 +289,8 @@ static void test_in_scene (void)
 			one.SceneAssembling = Note_Scene;
 		else if (i == 1)
 			one.SceneAssembled = Note_Scene;
+		else if (i == 4)
+			one.FrameDrawn = Note_Scene;
 		else
 		{
 			one.HudDrawing = Note_Scene;
@@ -379,10 +384,10 @@ static void test_hud_sides (void)
 	Remove_All (h, 3);
 }
 
-// registers a letter for SceneAssembled and HudDrawing with the given size and side
+// registers a letter for SceneAssembled, HudDrawing and FrameDrawn with the given size and side
 static int Add_Sized (int size, int hudside)
 {
-	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembled = Letter, .HudDrawing = Letter };
+	kpframeevents_t	e = { KPFRAMEEVENTS_INIT, .SceneAssembled = Letter, .HudDrawing = Letter, .FrameDrawn = Letter };
 
 	e.size = size;
 	e.hudside = hudside;
@@ -425,6 +430,32 @@ static void test_size_limits_calls (void)
 	Fire_Clear (KP_HUDDRAWING_BEFORESTATUS, &f);
 	TEST_CHECK (!ev_log[0]);
 	Fire_Clear (KP_HUDDRAWING_AFTERSTATUS, &f);
+	TEST_CHECK (!ev_log[0]);
+	Fire_Clear (KP_FRAMEDRAWN, &f);
+	TEST_CHECK (!ev_log[0]);
+	KP_FrameEventsRemove (h);
+}
+
+// a module built before FrameDrawn existed has the struct's size up to hudside: it is accepted, and its other events are
+// called as they were
+static void test_size_before_framedrawn (void)
+{
+	kpframe_t	f;
+	int		h;
+
+	Fake_Reset ();
+	memset (&f, 0, sizeof(f));
+	TEST_CHECK (END_OF (hudside) < (int)sizeof (kpframeevents_t));
+	TEST_CHECK (END_OF (FrameDrawn) == (int)sizeof (kpframeevents_t));
+	h = Add_Sized (END_OF (hudside), KP_HUD_AFTERSTATUS);
+	TEST_CHECK (h > 0);
+	TEST_CHECK (Count_Lines ("is refused") == 0);
+	Fire_Clear (KP_SCENEASSEMBLED, &f);
+	TEST_CHECK (!strcmp (ev_log, "a"));
+	Fire_Clear (KP_HUDDRAWING_AFTERSTATUS, &f);
+	TEST_CHECK (!strcmp (ev_log, "a"));
+	TEST_CHECK (!KP_FrameEventsHas (KP_FRAMEDRAWN));
+	Fire_Clear (KP_FRAMEDRAWN, &f);
 	TEST_CHECK (!ev_log[0]);
 	KP_FrameEventsRemove (h);
 }
@@ -477,6 +508,7 @@ TEST_LIST = {
 	{ "hud_sides", test_hud_sides },
 	{ "size_refused", test_size_refused },
 	{ "size_limits_calls", test_size_limits_calls },
+	{ "size_before_framedrawn", test_size_before_framedrawn },
 	{ "hudside_refused", test_hudside_refused },
 	{ "has", test_has },
 	{ NULL, NULL }
