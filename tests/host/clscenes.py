@@ -1560,9 +1560,9 @@ def frame_events() -> Scene:
     s.cl(640, "host_frameevents")
     # one line for each print above: the interval since the print before it. The epoch is 1 from the connection, 2
     # after the map change; it prints -1 for an interval with no event. The frame of the disconnect does not run (the
-    # rate limit of a client with no server). FrameDrawn counts the frames of the
-    # interval, the loading plaque's included. The HUD is drawn in the frames a pause leaves with no scene, and in the
-    # frame the pause or the menu comes in.
+    # rate limit of a client with no server). FrameDrawn counts the frames of the interval, the loading plaque's
+    # included. The HUD is drawn in the frames a pause leaves with no scene, and in the frame the pause or the menu
+    # comes in.
     on, paused = KPF_ACTIVE, KPF_ACTIVE | KPF_PAUSED
     s.prints += [
         events_line(50, 50, 50, on, 1, drawn=50),  # 50 frames, each a scene

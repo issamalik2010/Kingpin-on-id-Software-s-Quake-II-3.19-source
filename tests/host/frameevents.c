@@ -15,8 +15,8 @@ See the GNU General Public License for more details.
 // the client's frame events (client/kpframe.h) as the scenes see them: host_frameevents registers two observers, A and
 // B, that count the events and check their order, and prints what they saw since the last print. A registers its
 // HudDrawing after the status display and B before it, so that the scene events show registration order (A first) and
-// HudDrawing the side (B first); only B has FrameDrawn. Nothing registers until the command says so, so the other scenes
-// run as they did.
+// HudDrawing the side (B first); only B has FrameDrawn. Nothing registers until the command says so, so the other
+// scenes run as they did.
 #include "../../client/client.h"
 #include "host.h"
 
@@ -128,6 +128,17 @@ static void HudDrawing_B (void *user, const kpframe_t *frame)
 		re.DrawFill (0, 0, 8, 8, 1);
 }
 
+// 1 when every field of the frame other than the frame-wide ones (framecount to frame_exact_ms) is zero
+static int FrameWideOnly (const kpframe_t *frame)
+{
+	static const kpframe_t	zero;
+	kpframe_t	rest = *frame;
+
+	rest.framecount = rest.flags = rest.epoch = rest.time = rest.frame_ms = 0;
+	rest.time_frac = rest.frame_exact_ms = 0;
+	return !memcmp (&rest, &zero, sizeof(rest));
+}
+
 // once per client frame, whatever is on the screen; it has the frame-wide values only, and no entity is added in it
 static void FrameDrawn_B (void *user, const kpframe_t *frame)
 {
@@ -136,7 +147,7 @@ static void FrameDrawn_B (void *user, const kpframe_t *frame)
 	count_b.drawn++;
 	if (frame->frame_ms < 0)
 		Fail ("frame_ms below 0");
-	if (frame->eye || frame->width || frame->height || frame->hud_width || frame->screen_width || frame->vieworg[0])
+	if (!FrameWideOnly (frame))
 		Fail ("FrameDrawn has a scene, view or HUD value");
 	if (open_eye >= 0)
 		Fail ("FrameDrawn inside a scene");
@@ -238,8 +249,8 @@ static void Summary (void)
 	if (handle_a && (count_a.assembling != count_b.assembling || count_a.assembled != count_b.assembled
 		|| count_a.hud != count_b.hud))
 		Fail ("A and B were called a different number of times");
-	Com_Printf ("host_frameevents assembling %d assembled %d hud %d drawn %d flags %d epoch %d eyes %d order %s added %d refused %d "
-		"outside %d screen %dx%d hud %dx%d scale %g\n",
+	Com_Printf ("host_frameevents assembling %d assembled %d hud %d drawn %d flags %d epoch %d eyes %d order %s added %d "
+		"refused %d outside %d screen %dx%d hud %dx%d scale %g\n",
 		count_b.assembling, count_b.assembled, count_b.hud, count_b.drawn, flags_seen, epoch_seen, eyes_seen,
 		order_bad ? "bad" : "ab", added, refused, outside, screen_w, screen_h, hud_w, hud_h, hud_scale);
 	Reset ();

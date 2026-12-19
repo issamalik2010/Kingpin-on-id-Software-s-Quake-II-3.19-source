@@ -285,22 +285,22 @@ static void test_in_scene (void)
 		kpframeevents_t	one = { KPFRAMEEVENTS_INIT };
 		int		h;
 
-		if (i == 0)
+		if (ev[i] == KP_SCENEASSEMBLING)
 			one.SceneAssembling = Note_Scene;
-		else if (i == 1)
+		else if (ev[i] == KP_SCENEASSEMBLED)
 			one.SceneAssembled = Note_Scene;
-		else if (i == 4)
+		else if (ev[i] == KP_FRAMEDRAWN)
 			one.FrameDrawn = Note_Scene;
 		else
 		{
 			one.HudDrawing = Note_Scene;
-			one.hudside = i == 2 ? KP_HUD_BEFORESTATUS : KP_HUD_AFTERSTATUS;
+			one.hudside = ev[i] == KP_HUDDRAWING_BEFORESTATUS ? KP_HUD_BEFORESTATUS : KP_HUD_AFTERSTATUS;
 		}
 		h = KP_FrameEventsAdd (&one, &ev[i]);
 		in_scene_seen[i] = -1;
 		KP_FrameEventsFire (ev[i], &f);
 		KP_FrameEventsRemove (h);
-		TEST_CHECK (in_scene_seen[i] == (i < 2));
+		TEST_CHECK (in_scene_seen[i] == (ev[i] == KP_SCENEASSEMBLING || ev[i] == KP_SCENEASSEMBLED));
 		TEST_CHECK (!KP_FrameEventsInScene ());
 	}
 }
@@ -436,8 +436,8 @@ static void test_size_limits_calls (void)
 	KP_FrameEventsRemove (h);
 }
 
-// a module built before FrameDrawn existed has the struct's size up to hudside: it is accepted, and its other events are
-// called as they were
+// a module built before FrameDrawn existed has the struct's size up to hudside: it is accepted, and its other events
+// are called as they were
 static void test_size_before_framedrawn (void)
 {
 	kpframe_t	f;
