@@ -134,4 +134,7 @@ Interface number 1. The build entry (`KP_DOWNSTREAM_DIRS`, `kp-downstream.cmake`
 `Key_StringToKeynum`.
 
 Provisional: frame events (`client/kpframe.h`, `KP_HAVE_FRAME_EVENTS`); the header adds one exception to the agreed text: SceneAssembling and SceneAssembled come
-none while a game is paused, except the one rebuild a video change forces.
+none while a game is paused, except the one rebuild a video change forces. It also offers
+`KP_SceneEntityCount`, `KP_SceneEntity` and `KP_SceneEntityHide` (read, change and hide the scene's entries, with the
+info record `kpsceneentity_t` and `KPSCENEENTITY_INIT`, and `KP_SCENE_*` and `KP_SCENE_PART_*` for what an entry is),
+and `playernum` at the end of `kpframe_t` (in SceneAssembling, SceneAssembled and HudDrawing).

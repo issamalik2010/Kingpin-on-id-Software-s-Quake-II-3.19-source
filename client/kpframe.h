@@ -38,8 +38,8 @@ See the GNU General Public License for more details.
  * game draws one more pass outside the client's frame, with that frame's framecount.
  *
  * Entities: KP_SceneAddEntity adds a whole entity in SceneAssembling and SceneAssembled, and refuses one in
- * HudDrawing, in FrameDrawn and outside the events. No index is returned (the list is sorted after SceneAssembled),
- * and models and skins must come from the current renderer.
+ * HudDrawing, in FrameDrawn and outside the events. The entry just added is the last of the list, at
+ * KP_SceneEntityCount () - 1; models and skins must come from the current renderer.
  * Drawing: HudDrawing's 2D drawing is laid out in the HUD's units, as the status display's is: the screen is
  * hud_width by hud_height of them, each hud_scale pixels. The view's rectangle is in pixels. A registrant may change
  * the renderer's 2D scale (re.Set2DScale); the client sets the HUD's scale again after each registrant's call, so the
@@ -59,8 +59,9 @@ See the GNU General Public License for more details.
  * the registrants after it.
  * What upstream keeps for itself while the events are in use: its own registrants, called first; the client's own
  * entities, particles and lights, added between SceneAssembling and SceneAssembled; the scene list's limit
- * (MAX_ENTITIES entities, KP_SceneAddEntity refuses one more) and its sort, count and render after SceneAssembled; the
- * client's status display (status bar, layout, inventory), drawn between the two sides of HudDrawing; and, drawn after
+ * (MAX_ENTITIES entities, KP_SceneAddEntity refuses one more), taking out the hidden entries, and its sort, count and
+ * render after SceneAssembled the client's status display (status bar, layout,
+ * inventory), drawn between the two sides of HudDrawing; and, drawn after
  * the second side, in this order: the net icon, the centre print, the crosshair name, the debug graphs, the pause
  * picture, the FPS counter, the console, the menus and the loading picture.
  * Names: SceneAssembling and HudDrawing are called during their phase, SceneAssembled and FrameDrawn once their
@@ -122,6 +123,8 @@ typedef struct
 	int		screen_width, screen_height;	// in pixels
 	int		hud_width, hud_height;			// the screen in the HUD's units, which this call's 2D drawing uses
 	float	hud_scale;						// pixels per HUD unit, 1 or more
+	// SceneAssembling, SceneAssembled and HudDrawing (zero in FrameDrawn); appended after the fields above
+	int		playernum;			// the entity number of the client's own player, as the server gave it
 } kpframe_t;
 
 typedef enum
@@ -148,6 +151,33 @@ void	KP_FrameEventsRemove (int handle);	// not called again; a handle that is no
 
 struct entity_s;
 int		KP_SceneAddEntity (const struct entity_s *ent);	// SceneAssembling and SceneAssembled only: a copy goes into the scene's list, its anim and drawn cleared; 1 added, 0 refused (outside those events, no entity (NULL), or the list is full)
+
+// what KP_SceneEntity says of an entry, besides the entry itself
+#define KP_SCENE_SERVER		1	// a server entity: its model, one of its parts, or what the client draws with it
+#define KP_SCENE_VIEWWEAPON	2	// a part of the view weapon
+#define KP_SCENE_LOCAL		3	// the client's own: a beam, an explosion, a casing
+#define KP_SCENE_MODULE		4	// a module's, added with KP_SceneAddEntity
+
+#define KP_SCENE_PART_WHOLE		(-1)	// the entity's one model; also the part of KP_SCENE_LOCAL and KP_SCENE_MODULE entries
+#define KP_SCENE_PART_SHELL		(-2)	// the colour shell drawn over a server entity
+#define KP_SCENE_PART_ATTACHED	(-3)	// a model drawn with a server entity (the money bag, the power screen)
+#define KP_SCENE_PART_WEAPON	(-4)	// the weapon a player holds
+
+typedef struct
+{
+	int		size;		// sizeof as the module was built: KPSCENEENTITY_INIT sets it; members past it are left as they are
+	int		number;		// KP_SCENE_SERVER: the server entity's number; else 0
+	int		kind;		// KP_SCENE_*
+	int		part;		// KP_SCENE_SERVER and KP_SCENE_VIEWWEAPON: the model part 0 to 7, or a KP_SCENE_PART_* value
+	int		owner;		// KP_SCENE_MODULE: the handle of the registration whose call added it; else 0
+	int		hidden;		// 1 once KP_SceneEntityHide has marked it
+} kpsceneentity_t;
+
+#define KPSCENEENTITY_INIT	.size = (int)sizeof (kpsceneentity_t)
+
+int				KP_SceneEntityCount (void);		// the entries in the list, in SceneAssembling and SceneAssembled; else 0
+struct entity_s	*KP_SceneEntity (int index, kpsceneentity_t *info);	// the entry, or NULL (see above); info may be NULL
+void			KP_SceneEntityHide (int index);	// the entry is not drawn; one that is not there, or hidden, is ignored
 
 // ---- internal: not part of the extension point; may change at any time without an entry in DOWNSTREAM.md ----
 

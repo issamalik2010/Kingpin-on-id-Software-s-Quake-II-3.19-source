@@ -57,8 +57,10 @@ entity_t	r_entities[MAX_ENTITIES];
 typedef struct
 {
 	int		number, kind, part, owner;
+	int		hidden;				// KP_SceneEntityHide has marked it
 } sceneentrysource_t;
 static sceneentrysource_t	r_entity_sources[MAX_ENTITIES];
+static int	r_numhidden;		// the entries marked hidden in the scene being built
 
 int			r_numparticles;
 particle_t	r_particles[MAX_PARTICLES];
@@ -88,6 +90,7 @@ void V_ClearScene (void)
 	demo_frames = SV_DemoFrames ();
 	r_numdlights = 0;
 	r_numentities = 0;
+	r_numhidden = 0;
 	r_numparticles = 0;
 	r_numlightpaints = 0;
 	r_numweatherparticles = 0;
@@ -108,6 +111,7 @@ static void V_RecordSource (int number, int kind, int part, int owner)
 	src->kind = kind;
 	src->part = part;
 	src->owner = owner;
+	src->hidden = 0;
 }
 
 void V_AddEntity (entity_t *ent, int kind, int number, int part)
@@ -137,6 +141,63 @@ int KP_SceneAddEntity (const entity_t *ent)
 	return 1;
 }
 
+int KP_SceneEntityCount (void)
+{
+	return KP_FrameEventsInScene () ? r_numentities : 0;
+}
+
+// the end of a member in the struct, as CALL_END in kpframe.c
+#define INFO_END(m)		(offsetof (kpsceneentity_t, m) + sizeof (((kpsceneentity_t *)0)->m))
+
+entity_t *KP_SceneEntity (int index, kpsceneentity_t *info)
+{
+	const sceneentrysource_t	*src;
+
+	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities)
+		return NULL;
+	src = &r_entity_sources[index];
+	if (info && info->size <= (int)sizeof (*info))
+	{
+		if (info->size >= (int)INFO_END (number))
+			info->number = src->number;
+		if (info->size >= (int)INFO_END (kind))
+			info->kind = src->kind;
+		if (info->size >= (int)INFO_END (part))
+			info->part = src->part;
+		if (info->size >= (int)INFO_END (owner))
+			info->owner = src->owner;
+		if (info->size >= (int)INFO_END (hidden))
+			info->hidden = src->hidden;
+	}
+	return &r_entities[index];
+}
+
+void KP_SceneEntityHide (int index)
+{
+	if (!KP_FrameEventsInScene () || index < 0 || index >= r_numentities || r_entity_sources[index].hidden)
+		return;
+	r_entity_sources[index].hidden = 1;
+	r_numhidden++;
+}
+
+// takes the hidden entries out of the list and of its sources, keeping the order of the rest
+static void V_DropHidden (void)
+{
+	int		i, n;
+
+	if (!r_numhidden)
+		return;
+	for (i = n = 0; i < r_numentities; i++)
+	{
+		if (r_entity_sources[i].hidden)
+			continue;
+		r_entities[n] = r_entities[i];
+		r_entity_sources[n++] = r_entity_sources[i];
+	}
+	r_numentities = n;
+	r_numhidden = 0;
+}
+
 static int	v_eye;		// the eye of the scene being built (stereo: 1 for the second)
 
 static void V_SceneValues (kpframe_t *f)
@@ -145,6 +206,7 @@ static void V_SceneValues (kpframe_t *f)
 	f->eye = v_eye;
 	f->lerpfrac = cl.lerpfrac;
 	f->gravity = cl.frame.playerstate.pmove.gravity;
+	f->playernum = cl.playernum + 1;
 }
 
 // the view as last rendered: the point of view, its axes and fields of view, and its rectangle in pixels
@@ -178,14 +240,16 @@ static void V_SceneAssembled (void)
 	kpframe_t	f;
 	int			i;
 
-	if (!KP_FrameEventsHas (KP_SCENEASSEMBLED))
-		return;
-	V_SceneValues (&f);
-	V_ViewValues (&f);
-	for (i = 0; i < r_numentities; i++)
-		if (r_entities[i].flags & RF_WEAPONMODEL)
-			f.flags |= KPF_VIEWWEAPON;
-	KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
+	if (KP_FrameEventsHas (KP_SCENEASSEMBLED))
+	{
+		V_SceneValues (&f);
+		V_ViewValues (&f);
+		for (i = 0; i < r_numentities; i++)
+			if (r_entities[i].flags & RF_WEAPONMODEL)
+				f.flags |= KPF_VIEWWEAPON;
+		KP_FrameEventsFire (KP_SCENEASSEMBLED, &f, NULL);
+	}
+	V_DropHidden ();		// also what SceneAssembling hid
 }
 
 // the values of HudDrawing: the scene's, with the view just drawn (the last scene's when it was shown again)

@@ -753,17 +753,6 @@ extern	struct model_s	*gun_model;
 void V_Init (void);
 void cam_pos_f (void);			// command "cam_pos", prints view origin / angles
 qboolean V_RenderView( float stereo_separation, int eye );	// eye: 0; 1 for the second of a stereo frame; false when no view was drawn
-// what a scene entry is (the same names and values as the extension point will have)
-#define KP_SCENE_SERVER		1	// a server entity: its model, one of its parts, or what the client draws with it
-#define KP_SCENE_VIEWWEAPON	2	// a part of the view weapon
-#define KP_SCENE_LOCAL		3	// the client's own: a beam, an explosion, a casing
-#define KP_SCENE_MODULE		4	// a module's, added with KP_SceneAddEntity
-
-#define KP_SCENE_PART_WHOLE		(-1)	// the entity's one model
-#define KP_SCENE_PART_SHELL		(-2)	// the colour shell drawn over a server entity
-#define KP_SCENE_PART_ATTACHED	(-3)	// a model drawn with a server entity (the money bag, the power screen)
-#define KP_SCENE_PART_WEAPON	(-4)	// the weapon a player holds
-
 // kind KP_SCENE_*; number the server entity's (KP_SCENE_SERVER) else 0; part the model part 0 to 7 or KP_SCENE_PART_*
 void V_AddEntity (entity_t *ent, int kind, int number, int part);
 void V_SceneAssembling (void);	// fires the SceneAssembling frame event
