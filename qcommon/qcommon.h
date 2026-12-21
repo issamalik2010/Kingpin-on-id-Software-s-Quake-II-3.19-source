@@ -697,6 +697,7 @@ CMODEL
 
 cmodel_t	*CM_LoadMap (char *name, qboolean clientload, unsigned *checksum);
 void		CM_SourcesChanged (void);
+qboolean	CM_SourcesStale (void);	// 1 while a change is marked: the last load did not read the file again (a client load while the local server runs)
 cmodel_t	*CM_InlineModel (char *name);	// *1, *2, etc
 
 int			CM_NumClusters (void);
@@ -774,10 +775,12 @@ FILESYSTEM
 */
 
 void	FS_InitFilesystem (void);
+void	FS_AssembleStartup (const char *why);	// the asset sources' assembly of start-up: why is "startup" or "config" (the fs.sources event)
 void	FS_SetGamedir (char *dir);
 const char	*FS_GamedirProblem (const char *dir);	// why dir cannot be the game directory (a path, control characters, a leading dot or trailing dot or space, a Windows device name, too long), NULL when it can
 char	*FS_Gamedir (void);
 qboolean	FS_MarkDownloadedPak (const char *path);	// a pak that arrived by download: its files are filtered by FS_DownloadAllowed when it is mounted (false: not marked)
+qboolean	FS_PathIsAbsolute (const char *path);	// a path that starts with '/' or a backslash, or has ':' as its second character
 qboolean	FS_NameInGame (const char *name);	// a name from a command that stays in the game folders (no "..", ":" or leading slash); prints why when not
 qboolean	FS_NameInGameUnder (const char *prefix, const char *name);	// the same for a name read under a folder (prefix, with its slash): ".." is allowed while the joined name stays in the game folders
 qboolean	FS_DownloadAllowed (const char *name);	// the type of file the game downloads (not a program library, script or the like); client and server both check it
@@ -788,7 +791,6 @@ qboolean	FS_HasFiles (char *dir, char *ext);	// a file DIR*EXT exists in some ga
 char	*FS_NextPath (char *prevpath);
 void	FS_ExecAutoexec (void);
 extern	cvar_t	*fs_basedir;	// the folder the game directories are in
-extern	int		file_from_pak;	// the last file FS_FOpenFile found was in a PAK
 char	**FS_ListFiles (char *findname, int *numfiles, unsigned musthave, unsigned canthave);
 
 int		FS_FOpenFile (char *filename, FILE **file, int warn);
@@ -799,8 +801,21 @@ int		FS_filelength (FILE *f);
 int		FS_LoadFile (char *path, void **buffer);
 // a null buffer will just return the file length without loading
 // a -1 length is not present
+#define	FS_HIT_NONE		0	// where a search of the path found a file: not found,
+#define	FS_HIT_LINK		1	// in the file a link names,
+#define	FS_HIT_FOLDER	2	// loose in a game folder,
+#define	FS_HIT_PACK		3	// in a pak file,
+#define	FS_HIT_MODULE	4	// supplied by a module (qcommon/kpassets.h)
+typedef struct
+{
+	int		kind;	// FS_HIT_*
+	int		rank;	// the game directory's rank (0 for a link's file), -1 when there is no file
+} fsfrom_t;
+int		FS_LoadFileFrom (char *path, void **buffer, fsfrom_t *from);	// FS_LoadFile that also says where it found the file
 int		FS_LoadExecFile (char *path, void **buffer, qboolean *fromserver);	// the file exec reads; *fromserver: one a server could have sent, run as server text
-int		FS_LoadFileThread (char *path, void **buffer);	// FS_LoadFile for the sound loader thread: malloc'ed, silent
+#define	FS_LOAD_ON_MAIN	(-2)	// the answer of the two thread lookups when the search meets a module source before a hit: the main thread loads
+int		FS_LoadFileThread (char *path, void **buffer);	// FS_LoadFile for the sound loader thread: malloc'ed, silent; -1 not there, FS_LOAD_ON_MAIN
+int		FS_FileGamedirThread (char *filename);	// FS_FileGamedir for the sound loader thread: silent; FS_LOAD_ON_MAIN as above
 void	S_AsyncWait (void);	// client/snd_async.c: waits until the sound loader thread is idle (it reads the search path)
 
 void	FS_Read (void *buffer, int len, FILE *f);
@@ -882,6 +897,7 @@ void		KP_ModulesShutdown (void);
 void		KP_ModulesDefaults (void);
 void		KP_ModulesRendererLoaded (void);
 void		KP_ModulesGameFolderChanged (void);
+void		KP_ModulesAssetSourcesChanged (void);
 void		KP_ModulesMapRegistering (void);
 int			KP_ModuleCalling (void);						// for upstream's extension points, not for modules
 void		KP_ModulesAddDetach (void (*remove) (int module));
@@ -1007,8 +1023,12 @@ CLIENT / SERVER SYSTEMS
 void CL_Init (void);
 void CL_WriteConfiguration (void);	// config.cfg of the game directory the game started with
 void CL_GamedirChange (void);		// before FS_SetGamedir changes the search path
-void CL_GamedirChanged (void);		// after it has: frees the images
+void CL_SourcesChange (void);		// before the asset sources change: the sounds stop and are freed (CL_GamedirChange calls it)
+const char *CL_SourcesProblem (void);	// why a reassembly of the asset sources is refused now, or NULL
+void CL_SourcesChanged (void);		// after the asset sources have changed: frees the images; a map in play is registered again
+int CL_ReloadSounds (void);		// after a reassembly: with a map in play every named sound loads again at once; the number loaded, -1 with no map in play
 void CL_Drop (void);
+void CL_DrawingReset (void);	// after an error's jump: no frame is being drawn
 void CL_Shutdown (void);
 void CL_Frame (int msec);
 void CL_ReadPackets (void);

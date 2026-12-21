@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "ref.h"
 #include "kpframe.h"
 #include "kpscreen.h"
+#include "../qcommon/kpassets.h"
 
 #include "vid.h"
 #include "screen.h"
@@ -117,6 +118,8 @@ typedef struct
 
 	qboolean	refresh_prepped;	// false if on new level or new ref dll
 	qboolean	sound_prepped;		// ambient sounds can start
+	qboolean	map_registering;	// CL_PrepRefresh is between re.BeginRegistration and re.EndRegistration
+	qboolean	map_check;			// the asset sources changed: the map's file is to be checked against the server's checksum before it is registered again
 	qboolean	force_refdef;		// vid has changed, so we can't use a paused refdef
 
 	int			parse_entities;		// index (not anded off) into cl_parse_entities[]
@@ -562,6 +565,7 @@ void CL_AddLightStyles (void);
 //=================================================
 
 void CL_PrepRefresh (void);
+void CL_CheckMapFile (void);						// the map's file in the asset sources against the server's checksum
 void CL_RegisterSounds (void);
 
 // the client's steps of a map load before CL_PrepRefresh, for the map.load event (cl_parse.c fills, cl_view.c

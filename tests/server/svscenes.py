@@ -93,6 +93,7 @@ class Scenario:
     maxclients: int = MAXCLIENTS
     clients: list[Client] = field(default_factory=list)
     sets: list[tuple[str, str]] = field(default_factory=list)
+    assets: str = ""
     ops: list[tuple[int, str]] = field(default_factory=list)
     nets: list[str] = field(default_factory=list)
     sv_lines: list[tuple[int, str]] = field(default_factory=list)
@@ -119,6 +120,10 @@ class Scenario:
     def set(self, name: str, value: str) -> None:
         """a setting on the server's command line"""
         self.sets.append((name, value))
+
+    def sources(self, *words: str) -> None:
+        """the host's asset sources (tests/loaders/assets.c) the server starts with: the words of its spec"""
+        self.assets = "|".join(words)
 
     def op(self, time: int, command: str) -> None:
         self.ops.append((time, command))
@@ -176,6 +181,7 @@ class Scenario:
             f"map {MAP}",
             f"set maxclients {self.maxclients}",
             *sets,
+            *([f"assets {self.assets}"] if self.assets else []),
             f"end {self.end}",
             *clients,
             *ops,
@@ -633,6 +639,106 @@ def downloads() -> Scenario:
     for chunk in range(1, 4114 // 1024 + 1):
         c.move(100)
         c.cmd(f"nextdl2 {chunk}")
+    c.move(100)
+    s.expect(1, "spawned", 5500)
+    return s
+
+
+@scenario
+def download_maps() -> Scenario:
+    """One client asks, with download and with download5, for the map of the server's folder, for a map and a picture
+    in a pak (the map is refused, the picture is sent) and for a map that is not there."""
+    s = new(download_maps, 6000)
+    s.set("allow_download", "1")
+    c = s.client(500)
+    c.move(1000)
+    for text in (
+        f"download maps/{MAP}.bsp",
+        "nextdl",
+        "download maps/gen_dlpak.bsp",
+        "download pics/gen_dlpak.tga",
+        "nextdl",
+        f"download5 maps/{MAP}.bsp 0",
+        "nextdl2 1",
+        "download5 maps/gen_dlpak.bsp 0",
+        "download5 pics/gen_dlpak.tga 0",
+        "nextdl2 1",
+        "download maps/nothere.bsp",
+    ):
+        c.move(100)
+        c.cmd(text)
+    c.move(100)
+    s.expect(1, "spawned", 5500)
+    return s
+
+
+@scenario
+def download_assets() -> Scenario:
+    """The host's memory source (tests/loaders/assets.c) holds a map, a picture and a model, and a picture of the name a
+    loose file has, in front of the server's folders. One client asks, with download and with download5, for each of
+    them (a module's asset is never sent, whatever its type), for a loose file the source does not hold and for a name
+    that is not there."""
+    s = new(download_assets, 6000)
+    s.sources(
+        "mem~maps/gen_modmap.bsp~L~a%20map",
+        "mem~pics/gen_modpic.tga~L~a%20picture",
+        "mem~models/gen/modmodel.md2~S~a%20model",
+        "mem~pics/gen_panel.tga~L~shadows%20a%20loose%20file",
+        "src~0",
+    )
+    c = s.client(500)
+    c.move(1000)
+    for text in (
+        "download maps/gen_modmap.bsp",
+        "download pics/gen_modpic.tga",
+        "download models/gen/modmodel.md2",
+        "download pics/gen_panel.tga",
+        "download5 maps/gen_modmap.bsp 0",
+        "download5 pics/gen_modpic.tga 0",
+        "download5 models/gen/modmodel.md2 0",
+        "download5 pics/gen_panel.tga 0",
+        "download5 pics/gen_icon.tga 0",
+        "nextdl2 1",
+        "download pics/nothere.tga",
+    ):
+        c.move(100)
+        c.cmd(text)
+    c.move(100)
+    s.expect(1, "spawned", 5500)
+    return s
+
+
+@scenario
+def download_assets_reassembled() -> Scenario:
+    """The same asks as download_assets, after the list of sources is assembled again (a console command of the host, as
+    a module's call is): the source that held nothing the client asks for now holds the map, the picture and the
+    models, and the server still sends none of a module's assets, whatever their type, and sends the loose files as
+    before."""
+    s = new(download_assets_reassembled, 6000)
+    s.sources("mem~x.txt~L~nothing%20asked", "src~0")
+    s.op(
+        400,
+        "host_assets mem~maps/gen_modmap.bsp~L~a%20map|mem~pics/gen_modpic.tga~L~a%20picture|"
+        "mem~models/gen/modmodel.md2~S~a%20model|mem~pics/gen_panel.tga~L~shadows%20a%20loose%20file|src~0",
+    )
+    s.op(450, "host_reassemble")
+    c = s.client(500)
+    c.move(1000)
+    for text in (
+        "download maps/gen_modmap.bsp",
+        "download pics/gen_modpic.tga",
+        "download models/gen/modmodel.md2",
+        "download pics/gen_panel.tga",
+        "download5 maps/gen_modmap.bsp 0",
+        "download5 pics/gen_modpic.tga 0",
+        "download5 models/gen/modmodel.md2 0",
+        "download5 pics/gen_panel.tga 0",
+        "download5 pics/gen_icon.tga 0",
+        "nextdl2 1",
+        "download pics/nothere.tga",
+    ):
+        c.move(100)
+        c.cmd(text)
     c.move(100)
     s.expect(1, "spawned", 5500)
     return s

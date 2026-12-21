@@ -2767,6 +2767,20 @@ void SCR_DrawCrosshairName (void)
 
 //=======================================================
 
+static int	scr_draw_depth;		// SCR_UpdateScreen is drawing: a frame is being drawn
+
+// 1 while a frame is being drawn (the scene and the HUD hold image and model pointers)
+int SCR_Drawing (void)
+{
+	return scr_draw_depth > 0;
+}
+
+// after an error's jump: no frame is being drawn
+void CL_DrawingReset (void)
+{
+	scr_draw_depth = 0;
+}
+
 /*
 ==================
 SCR_UpdateScreen
@@ -2823,6 +2837,7 @@ void SCR_UpdateScreen (void)
 		numframes = 1;
 	}
 
+	scr_draw_depth++;
 	for ( i = 0; i < numframes; i++ )
 	{
 		re.BeginFrame( separation[i] );
@@ -2936,4 +2951,5 @@ void SCR_UpdateScreen (void)
 		re.EndFrame();
 		CL_LagPresent (t0);
 	}
+	scr_draw_depth--;
 }

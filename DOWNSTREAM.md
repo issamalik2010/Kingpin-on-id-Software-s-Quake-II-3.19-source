@@ -39,13 +39,35 @@ Each point, once offered, is listed here with its public header, whose comment i
 |---|---|---|---|
 | Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to, read, change and hide the scene's entries, to draw in two dimensions, to do its own work once a frame. |
 | Screen layers | `client/kpscreen.h` | `KP_HAVE_SCREEN_LAYERS` | A module's layer is pushed on the engine's menu stack, as upstream's menus are: it draws in two dimensions and takes the keys, characters and mouse while it is on top (with `KP_LAYER_GAME`, only the keys it accepts). A module can also add a line to the Options menu that pushes its layer, and a line to Customize Controls for one of its commands. |
+| Asset sources | `qcommon/kpassets.h` | `KP_HAVE_ASSET_SOURCES` | A module puts sources of its own into the list the engine asks for the files it reads by name (`FS_LoadFile` and the other by-name lookups; not listings, the game library's search and reads, or links; streamed opens ask the list's folders and packs but not a module's own sources), and moves the list's entries, and has the list assembled again when something on its side changes: assets supplied from memory or made from other sources, and folders and pack files it names, read by upstream's own code. The module declares the origin of what it supplies (what a server could have sent, or local), and moving a source changes no origin. |
 
 ### Agreed, not yet offered
 
 What upstream and downstreams have agreed for the initial points before their headers exist (KP-RFC 0001 section 7.3).
 Upstream changes an entry only with an entry in the change section below. When a point is offered, its header carries
-the agreement and the entry here is removed. The fourth initial point, asset sources, is specified in KP-RFC 0001
-section 11.
+the agreement and the entry here is removed.
+
+**Module calls** (`kpmodule_t`, `refmodule_t`; section 8.2 of the next draft of KP-RFC 0001). A module provides, for its
+engine part, up to six calls and, for its renderer part, up to four. Offered in this release; stays here until KP-RFC 0001
+Draft -05 carries it.
+
+- `GameFolderChanged` (engine part only): called after the game folder has changed, once its files are in place and
+  after the engine parts' `AssetSourcesChanged` for that change. By then every sound and every image a module registered is
+  freed, two-dimensional pictures included. The module does here what belongs to the folder itself. What it loaded or
+  registered from the old sources it can drop and load again here, or in `AssetSourcesChanged`, which serves a reassembly
+  too. A change of the game folder during the start-up calls reaches only the modules whose `Startup` has been called, the
+  one making the change included.
+- `AssetSourcesChanged` (both parts): called after the asset sources have changed, once the new sources are in place: at
+  every change of the game folder, and each time the list of sources has been assembled again at a module's request
+  (section 11). It is not called for the assemblies of the program's start, before which nothing is loaded. By then every
+  image a module registered is freed, two-dimensional pictures included. A sound keeps its handle; its data is freed at a
+  change of the game folder and loads again when the sound is first played, and with a map in play after a reassembly it is
+  loaded again before the engine part's call. The module drops what it loaded or registered from the old sources, and can
+  load again. For the renderer part this is the only call a change of the game folder brings.
+- Upstream calls `Startup` and the notifications in list order and `Shutdown` in reverse list order, all on the main
+  thread. When the asset sources change, the renderer parts' `AssetSourcesChanged` comes before the engine parts'; at a
+  change of the game folder the engine parts' `GameFolderChanged` follows, after the last engine part's
+  `AssetSourcesChanged`. In a map registration, the engine parts' `MapRegistering` comes before the renderer parts'.
 
 **Entity pose data** (`KP_HAVE_ENTITY_POSE_DATA`). A module supplies the pose of a model for an entity in place of the pose the renderer would
 compute from the entity's animation frames.
@@ -167,3 +189,57 @@ The extended renderer table gains `Draw2DQuads` and `DrawCharStyle` (`ref_gl/ref
 frozen from the release that carries them). `Draw2DQuads` clamps a picture to its own edges, or repeats it where s or t
 lies outside 0..1 with `R2D_REPEAT` (its own wrap mode is put back afterwards); a name of NULL ignores the flag, and a
 flag bit that is not defined draws nothing.
+
+Provisional: asset sources (`qcommon/kpassets.h`, `KP_HAVE_ASSET_SOURCES`, reached through `client/client.h`). The header is the
+contract (KP-RFC 0001 section 7.3): the calls, when the list is made, what a source says of an asset, the origin values,
+and what upstream keeps for itself (links, writes, listings, streamed opens, the game library, downloads). It offers, beyond
+the sources of a module's own, `KP_AssetSourceInsertFolder` and `KP_AssetSourceInsertPack`, which have upstream open a folder or a
+pack file with its own checks, with an origin argument that marks everything in it as what a server sent.
+`KP_AssetSourcesReassemble` has the list assembled again, with what that frees and loads again, when something on the module's side
+changes; a module that does it on a server's word answers for the names, the origin and the rate (the header lists them).
+The module is responsible for what it declares and for the order it makes. Upstream cannot check the origin a source
+declares for an asset: one that declares local for bytes a server could have sent, or supplies a `config.cfg` or an
+`autoexec.cfg` a server could have written, gives that server the player's authority, and the origin of what it makes is
+no more trusted than the least trusted of what it was made from. Moving a source changes no asset's origin and no upstream check:
+a module that moves a folder that holds a server's downloads above the installed packs lets a server's file of a type the game
+downloads replace the installed file of its name, which upstream's own order does not do, and keeping KP-RFC 0001 section 14.1
+for that name is then the module's. The same goes for an asset a source supplies under the name of a file the game
+downloads: this server does not offer it and this client does not fetch it. The files of a folder or pack a module inserted
+are offered and sent under upstream's download rules, as the files of its own folders and packs are, and keeping KP-RFC 0001
+section 14.1 for them is the module's.
+
+Asset sources, `kpassetsource_t` gains `prefix` after `Release`: a module source can name the beginning of the names it is
+asked for (case aside), and a lookup skips it for any other name without calling it; `kpassetsourceinfo_t` gains `prefix`
+after `name`. The size of `kpassetsource_t` is larger, so a module built with this header is refused by an engine whose
+header does not have the member; a module built with the older header sets no prefix and is asked for every name.
+
+Asset sources, `KP_AssetSourceInsertFolder` and `KP_AssetSourceInsertPack`: a path that is not absolute is taken from the base
+folder (`"crash/x_extra.pak"`), so a module does not put the base folder in front of it; an absolute path is accepted as it is.
+The bound on the path as opened applies to that result: 117 characters for a folder, 127 for a pack. Trailing slashes and
+backslashes are dropped; an empty path, a path of separators only and a bare drive (`"C:"`) are refused, as is a folder path
+that names a file.
+
+Asset sources, `KP_AssetSourceInfo`: `name` of a folder a module inserted is its last path component (it was empty); upstream's
+own folders still have an empty `name`.
+
+Asset sources, `KP_AssetRank` and `KP_AssetSourceJoin` (additions; no struct changes): `KP_AssetRank (read, name)` gives the
+rank of the source a read finds `name` in, or 0 where `KP_AssetHas` gives 0, for a source that compares where two names come from.
+`KP_AssetSourceJoin (index, with)` puts a folder or pack a module inserted in the group of another folder or pack, so that they
+share a rank, as a game folder and its packs do; it is refused, with one line, for an upstream entry or a module source at
+`index`, a module source at `with`, an index outside the list or the same index twice.
+
+Module calls, `kpmodule_t` gains `AssetSourcesChanged` after `MapRegistering` (source-stable, appended: the interface number
+stays 1). It is called at every change of the asset sources, after the renderer parts' `AssetSourcesChanged`: at a change of
+the game folder, before `GameFolderChanged`. A module built before it is not called for it and gets `GameFolderChanged` as
+before.
+
+Asset sources, `KP_AssetSourcesReassemble`: a module has the list assembled again between changes of the game folder, for a
+change on its own side (a setting, a pack it downloaded, a server's word it chose to act on). Upstream's folders and packs
+stay as they are; the modules' entries are made again by their `AssetSourcesAssembling`; sounds and images are freed, and a map
+in play is reloaded (its sounds at once, the rest at the next frame: a visible reload, the client's half of a map load) after
+its file is checked against the server's checksum; a mismatch ends the connection and, when this program runs the server, the
+server stops too, as after any error. Refused during an assembly or a source's call, at quit, while modules are told of a
+change, while a frame is drawn, during a map registration, while the client starts, and with nothing registered; taken in by
+the start-up assembly before it. The origin rules and download refusals apply at every lookup, so a reassembly changes none of
+them; acting on a server's word is the module's decision, and the header lists what it then answers for. The renderer part's
+`AssetSourcesChanged` now also comes at a reassembly.

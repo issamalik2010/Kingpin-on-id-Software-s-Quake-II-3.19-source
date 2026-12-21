@@ -624,6 +624,25 @@ static qboolean SV_NameInDir (const char *name, const char *dir)
 
 /*
 ==================
+SV_LoadDownload
+
+Loads the file of a download request into sv_client->download. The file is found first, by its length: a module's asset, and a map
+in a pak file, are never sent, and are not read. False when there is nothing to send.
+==================
+*/
+static qboolean SV_LoadDownload (char *name)
+{
+	fsfrom_t	from;
+
+	if (FS_LoadFileFrom (name, NULL, &from) < 0 || from.kind == FS_HIT_MODULE
+		|| (SV_NameInDir (name, "maps/") && from.kind == FS_HIT_PACK))
+		return false;
+	sv_client->downloadsize = FS_LoadFileFrom (name, (void **)&sv_client->download, NULL);
+	return sv_client->download != NULL;
+}
+
+/*
+==================
 SV_BeginDownload5_f
 
 Kingpin "download" variant with a third (resume offset in KB) argument; the
@@ -660,13 +679,11 @@ void SV_BeginDownload5_f (void)
 
 	SV_FreeDownload (sv_client);
 
-	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
 	sv_client->downloadid = kpval;
 
-	if (!sv_client->download
+	if (!SV_LoadDownload (name)
 		|| !sv_client->downloadsize
-		|| offset < 0 || offset > sv_client->downloadsize / 1024
-		|| (SV_NameInDir (name, "maps/") && file_from_pak))
+		|| offset < 0 || offset > sv_client->downloadsize / 1024)
 	{
 		Com_DPrintf ("Couldn't download %s to %s\n", name, sv_client->name);
 		SV_FreeDownload (sv_client);
@@ -763,13 +780,10 @@ void SV_BeginDownload_f(void)
 
 	SV_FreeDownload (sv_client);
 
-	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
 	sv_client->downloadcount = offset;
 
-	if (!sv_client->download
-		// special check for maps, if it came from a pak file, don't allow
-		// download  ZOID
-		|| (SV_NameInDir (name, "maps/") && file_from_pak)
+	// SV_LoadDownload: not a map from a pak file (special check for maps, ZOID), not a module's asset
+	if (!SV_LoadDownload (name)
 		// the resume offset must be inside the file
 		|| offset < 0 || offset > sv_client->downloadsize)
 	{

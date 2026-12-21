@@ -26,16 +26,45 @@ that no call is made and the example's command is unknown. A build with other mo
 | Test | Where | What |
 |---|---|---|
 | `downstream.check.*` | every build | each refusal of `cmake/downstream.cmake` by its message, and the example folders read |
-| `downstream.dedicated` | Linux | a dedicated server: `Startup` in list order, the module's command from `default.cfg`, `GameFolderChanged`, the command again, `Shutdown` in reverse order; the example's name and version suffix on the start-up line; the player's `config.cfg` wins over the module's defaults file |
-| `downstream.engine` | Windows | the engine with the host's null renderer: `RendererLoaded` after the renderer's first load and after `vid_restart` (the second module leaves that call out), the command, the defaults file's value with no `config.cfg`, `MapRegistering` when a demo of one map (written by `modules.py`, on the replay tests' content) registers that map, `GameFolderChanged`, `Shutdown`; the calls read from `qconsole.log`, which opens after start-up, upstream's developer lines from `last-run.log` |
-| `downstream.engine_gl` | Windows, `KP_MESA_DIR` | the same run with the real renderer on Mesa: the renderer parts' calls among the engine parts', and the two orders of KP-RFC 0001 section 8.2: the engine parts' `MapRegistering` before the renderer parts', the renderer parts' `AssetSourcesChanged` (from the images freed at the game-folder change) before the engine parts' `GameFolderChanged` |
+| `downstream.dedicated` | Linux | a dedicated server: `Startup` in list order, the module's command from `default.cfg`, `AssetSourcesChanged` and `GameFolderChanged` (in that order), the command again, `Shutdown` in reverse order; the example's name and version suffix on the start-up line; the player's `config.cfg` wins over the module's defaults file; the asset sources' `AssetSourcesAssembling` calls (below) |
+| `downstream.engine` | Windows | the engine with the host's null renderer: `RendererLoaded` after the renderer's first load and after `vid_restart` (the second module leaves that call out), the command, the defaults file's value with no `config.cfg`, `MapRegistering` when a demo of one map (written by `modules.py`, on the replay tests' content) registers that map, `AssetSourcesChanged`, `GameFolderChanged`, `Shutdown`; the calls read from `qconsole.log`, which opens after start-up, upstream's developer lines from `last-run.log`; the asset sources' scripts, images and calls (below) |
+| `downstream.engine_gl` | Windows, `KP_MESA_DIR` | the same run with the real renderer on Mesa: the renderer parts' calls among the engine parts', and the two orders of KP-RFC 0001 section 8.2: the engine parts' `MapRegistering` before the renderer parts', the renderer parts' `AssetSourcesChanged` (from the images freed at the game-folder change) before the engine parts' `AssetSourcesChanged`, and that before `GameFolderChanged` |
 | `downstream.renderer` | Windows, `KP_MESA_DIR` | the renderer played through the replay scene `state_vid_restart`: the renderer parts' `Startup`, `MapRegistering` (the scene registers a map), `Shutdown` in reverse order, and both again |
+
+Both engine parts also register asset sources in `Startup` (`qcommon/kpassets.h`). The first module's `AssetSourcesAssembling` inserts two
+memory sources at the front of the list. One supplies `example_hello.cfg` (a script that echoes a `downstream:` line and runs the module's
+command `example_origin`, which says whether the player's text or the server's runs it). The other has the prefix `pics/`, so it is asked
+only for images, and supplies `pics/example_logo.tga` (an image's encoded bytes), a local asset, and `pics/example_made.tga`, which it makes
+from `pics/example_second.tga` through its read, declaring the lesser origin of the read's and its own. The second module inserts its source
+at the end of the list, supplying as the server's assets `example_second.cfg` (a script of a type the game does not download, found only by
+`exec`) and `pics/example_second.tga` (an image). The tests run `exec example_hello.cfg` (the command as the player's text), `exec
+example_second.cfg` (the command as the server's text) and the module's command `example_assets`, which reports each image's length, whether
+a server could have sent it and its first pixel (`FS_LoadExecFile`): the made image is the second's, with the server's origin. They run from
+`default.cfg` and again after a change of game folder, and check the order of the `AssetSourcesAssembling` calls: the first module's, then
+the second's, twice at start-up (after the modules' `Startup` calls, and after the configuration files) and once at the change of game
+folder, before `AssetSourcesChanged` and `GameFolderChanged`. The second module's `size` ends at `MapRegistering`, as a
+module built before `AssetSourcesChanged` was added: the tests check that it gets `GameFolderChanged` with no call of the new
+member before it. A build without modules cannot exec the scripts.
+
+The first module's `AssetSourcesAssembling` also links every other call of the point, as `SceneAssembled` does for the frame events: it reads each
+entry with `KP_AssetSourceCount` and `KP_AssetSourceInfo`, makes a `KP_AssetSourceMove` that changes nothing, and asks `KP_AssetSourceInsertFolder`
+and `KP_AssetSourceInsertPack` for a folder and a pack that are not there (both refused, with a line each). The module's command
+`example_detach` calls `KP_AssetSourcesRemove`; the tests do not run it, because they look at the registration upstream removes after `Shutdown`.
+
+`example_reassemble` calls `KP_AssetSourcesReassemble` and prints what it returned; `example_refuse WHERE...` (`mapregistering`, `hud`,
+`gamefolder`, `sourceschanged`) makes the module call it once from each place named, where upstream refuses it (the module prints
+`downstream: example refused WHERE 0`, upstream one line naming the state); `setgame_gamefolder` and `setgame_sourceschanged` make it change the game folder from `GameFolderChanged` and `AssetSourcesChanged`, which upstream refuses too ("Not a usable game directory: the asset sources are being assembled, asked or changed"; the module prints `0` when the folder is as it was). The dedicated test runs `example_reassemble` from
+`default.cfg` (before start-up's second assembly: it returns 1, with no call of any module) and after the game-folder change (each
+module's `AssetSourcesAssembling`, then `AssetSourcesChanged`, and no `GameFolderChanged`), and the refusals from the two
+notifications; the engine test runs it at the end of the demo (the renderer parts hear before the engine parts) and the refusal
+from `MapRegistering`. Both check the `fs.sources` events of the structured log (why, result, problem of a refusal and the counts, not
+the times: one for each assembly, a reassembly taken in by start-up's second as `later`, and none in a build without modules). `HudDrawing` needs a drawn scene, which the demo has none of: the client scene `reassemble_hud` covers it.
 
 Both engine parts register a frame event in `Startup` (the first module a FrameDrawn, the second a HudDrawing) and
 neither removes it at `Shutdown`. `downstream.dedicated` and `downstream.engine` run with `log_level debug` and check that
-upstream's line `frame events: 1 registrations of module N removed` in `last-run.log` follows each module's `Shutdown`
-line (the second module's first), and that a build without modules prints none. The line is printed only for a module that left a
-registration.
+upstream's lines `frame events: 1 registrations of module N removed` and `asset sources: 1 registrations of module N removed` in
+`last-run.log` follow each module's `Shutdown` line (the second module's first), and that a build without modules prints none. A line is
+printed only for a module that left a registration.
 
 The first module's frame event also has a SceneAssembled call that reads each of the scene's entries with
 `KP_SceneEntityCount` and `KP_SceneEntity` (with its info) and calls `KP_SceneEntityHide` with no entry, which does

@@ -56,6 +56,7 @@ static qboolean	sv_lines;				// the server scenario has sv lines (for the stub g
 static char		*game_library;			// in server mode: the game library to play in place of the stub game
 static int		server_end;				// when the server scenario ends (its end line)
 static int		sockets;				// the most sockets the process held in server mode
+static const char	*assets_spec;	// the server scenario's assets line: the host's asset sources (loaders/assets.c)
 static char		*sets[MAX_SETS * 2];	// the server scenario's set lines: name, value
 static int		num_sets;
 
@@ -232,12 +233,88 @@ static qboolean AddClient (const char *path, char *line)
 	return true;
 }
 
+// the lines of a server scenario, each read by its verb's function: *line is what follows the verb, and is what is left of it
+// after the function (what a line has beyond its words is an error); false: not a line of that verb
+
+static qboolean ReadMap (const char *path, char **line)
+{
+	if (!(*line)[0])
+		return false;
+	scene_map = Word (line);
+	return true;
+}
+
+static qboolean ReadSet (const char *path, char **line)
+{
+	char	*name, *value;
+
+	if (num_sets == MAX_SETS || !(name = Word (line))[0] || !(value = Word (line))[0])
+		return false;
+	sets[num_sets * 2] = name;
+	sets[num_sets++ * 2 + 1] = value;
+	return true;
+}
+
+static qboolean ReadAssets (const char *path, char **line)
+{
+	if (!(*line)[0])
+		return false;
+	assets_spec = Word (line);
+	return true;
+}
+
+static qboolean ReadOp (const char *path, char **line)
+{
+	int		time;
+
+	if (!Number (Word (line), &time) || !(*line)[0] || (num_at && time < at[num_at - 1].frame))
+		return false;
+	AddAt (time, *line);
+	*line = "";
+	return true;
+}
+
+static qboolean ReadEnd (const char *path, char **line)
+{
+	int		time;
+
+	if (!Number (Word (line), &time) || time <= 0)
+		return false;
+	server_end = time;
+	return true;
+}
+
+static qboolean ReadClient (const char *path, char **line)
+{
+	if (!AddClient (path, *line))
+		return false;
+	*line = "";
+	return true;
+}
+
+static qboolean ReadNet (const char *path, char **line)
+{
+	if (!Host_Impair (*line))
+		return false;
+	*line = "";
+	return true;
+}
+
+static const struct
+{
+	const char	*verb;
+	qboolean	(*Read) (const char *path, char **line);
+} server_verbs[] = {
+	{"map", ReadMap}, {"set", ReadSet}, {"assets", ReadAssets}, {"op", ReadOp}, {"end", ReadEnd}, {"client", ReadClient},
+	{"net", ReadNet}
+};
+
 // a server scenario (tests/README.md, "The server scenarios"): its map, its settings, its scripted clients, the
 // operator's lines and its end; the stub game reads its sv lines (Host_Scene), svplay.py its expect and file lines
 static void ReadServer (const char *path)
 {
-	char		*s, *line, *verb, *name, *value;
-	int			n, time;
+	char		*s, *line, *verb;
+	int			i, n;
 	netadr_t	adr;
 
 	ReadText (path);
@@ -249,26 +326,10 @@ static void ReadServer (const char *path)
 			|| !strncmp (line, "file ", 5))
 			continue;
 		verb = Word (&line);
-		if (!strcmp (verb, "map") && line[0])
-			scene_map = Word (&line);
-		else if (!strcmp (verb, "set") && num_sets < MAX_SETS && (name = Word (&line))[0] && (value = Word (&line))[0])
-		{
-			sets[num_sets * 2] = name;
-			sets[num_sets++ * 2 + 1] = value;
-		}
-		else if (!strcmp (verb, "op") && Number (Word (&line), &time) && line[0]
-			&& (!num_at || time >= at[num_at - 1].frame))
-		{
-			AddAt (time, line);
-			line = "";
-		}
-		else if (!strcmp (verb, "end") && Number (Word (&line), &time) && time > 0)
-			server_end = time;
-		else if (!strcmp (verb, "client") && AddClient (path, line))
-			line = "";
-		else if (!strcmp (verb, "net") && Host_Impair (line))
-			line = "";
-		else
+		for (i = 0; i < (int)(sizeof(server_verbs) / sizeof(server_verbs[0])); i++)
+			if (!strcmp (verb, server_verbs[i].verb))
+				break;
+		if (i == (int)(sizeof(server_verbs) / sizeof(server_verbs[0])) || !server_verbs[i].Read (path, &line))
 			line = verb;
 		if (*line)
 		{
@@ -442,12 +503,26 @@ static void SetClock (int ms)
 	Sys_Milliseconds ();
 }
 
+// starts the engine; a scenario with an assets line has the host's asset sources registered first, so that the start-up's
+// assemblies lay them down
+static void StartEngine (void)
+{
+	if (assets_spec)
+	{
+		Assets_SetSpec (assets_spec);
+		Assets_Register ();
+	}
+	Qcommon_Init (engine_argc, engine_argv);
+	if (assets_spec)
+		Assets_AddCommands ();		// the client's renderer adds them in a scene; a server has none (host_assets, host_reassemble, host_look)
+}
+
 // the frames, until Sys_Quit; false when the run failed first
 static qboolean Run (void)
 {
 	int		frame, i;
 
-	Qcommon_Init (engine_argc, engine_argv);
+	StartEngine ();
 
 	for (frame = 1; frame <= max_frames; frame++)
 	{
@@ -480,7 +555,7 @@ static qboolean RunServer (void)
 {
 	int		now = 0, next, due, held, check = 0;
 
-	Qcommon_Init (engine_argc, engine_argv);
+	StartEngine ();
 	for (;;)
 	{
 		next = now + 1;

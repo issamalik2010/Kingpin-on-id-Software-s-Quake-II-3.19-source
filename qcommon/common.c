@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 // common.c -- misc functions used in client and server
 #include "qcommon.h"
+#include "kpassets_fs.h"
 #include "kptimescale.h"
 #include "kp_build.h"	// build\gen: the commit this build comes from
 #include "kpidentity.h"
@@ -365,7 +366,9 @@ void Com_Quit (void)
 {
 	Com_EndRedirect ();		// quit by rcon: the reply goes out and the shutdown output reaches the console and logs
 	CL_LagDump ("quit");
+	FS_SourcesOpen (0);		// the quit has begun: no reassembly
 	KP_ModulesShutdown ();	// downstream modules, while the server and the client still run
+	FS_SourcesDrop ();		// the asset sources' list, and the folders and paks modules mounted, are closed (the loader thread still runs)
 	SV_Shutdown ("Server quit\n", false);
 	CL_Shutdown ();
 
@@ -844,6 +847,7 @@ void Qcommon_Init (int argc, char **argv)
 	FS_InitFilesystem ();
 
 	KP_ModulesStartup ();	// downstream modules: their commands and cvars exist before the config files run
+	FS_AssembleStartup ("startup");	// the asset sources: a module's source can supply its defaults file
 
 	Cbuf_AddText ("exec default.cfg\n");
 	KP_ModulesDefaults ();	// the downstream modules' defaults files, before the player's config.cfg
@@ -851,6 +855,8 @@ void Qcommon_Init (int argc, char **argv)
 
 	Cbuf_AddEarlyCommands (true);
 	Cbuf_Execute ();
+	FS_AssembleStartup ("config");	// again, with the player's settings in: before the server and the client load anything
+	FS_SourcesOpen (1);		// a module may now ask for the list to be assembled again
 
 	//
 	// init commands and vars
@@ -947,6 +953,8 @@ void Qcommon_Frame (FRAME_LOCAL int msec)
 	if (setjmp (abortframe) )
 	{
 		Cbuf_Abort ();
+		FS_SourcesReset ();	// no asset source lookup or assembly is running
+		CL_DrawingReset ();	// no frame is being drawn
 		return;			// an ERR_DROP was thrown
 	}
 

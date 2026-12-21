@@ -522,6 +522,19 @@ Call before entering a new level, or after changing dlls
 */
 #define LOAD_MS(since)	((int)((KPLog_Time () - (since)) * 1000.0 + 0.5))	// CL_PrepRefresh's phase times
 
+// the map's file before the world is registered: a demo's collision map is loaded here (its server loads none); after a change
+// of the asset sources the file is checked against the server's checksum, or the connection ends
+static void CL_PrepMap (void)
+{
+	unsigned	map_checksum;
+
+	if (cl.attractloop)
+		CM_LoadMap (cl.configstrings[CS_MODELS+1], true, &map_checksum);
+	else if (cl.map_check)
+		CL_CheckMapFile ();
+	cl.map_check = false;
+}
+
 void CL_PrepRefresh (void)
 {
 	char		mapname[32];
@@ -535,13 +548,11 @@ void CL_PrepRefresh (void)
 	int			world_ms, models_ms, images_ms, clients_ms, finish_ms;
 	unsigned	warn0, err0;
 	int			nmodels, nimages, nclients;
-	unsigned	map_checksum;
 
 	if (!cl.configstrings[CS_MODELS+1][0])
 		return;		// no map loaded
 
-	if (cl.attractloop)
-		CM_LoadMap (cl.configstrings[CS_MODELS+1], true, &map_checksum);	// a demo's server loads no collision map
+	CL_PrepMap ();
 
 	SCR_AddDirtyPoint (0, 0);
 	SCR_AddDirtyPoint (viddef.width-1, viddef.height-1);
@@ -559,6 +570,7 @@ void CL_PrepRefresh (void)
 	nmodels = nimages = nclients = 0;
 	Con_SetStatus (va ("Map: %s", mapname));
 	SCR_UpdateScreen ();
+	cl.map_registering = true;
 	re.BeginRegistration (mapname);
 	// the load is one wide info event at its end (map.load, below). Each phase is a debug progress marker
 	// when it ends: the ring (and so a crash report) shows how far a load that hung or crashed got
@@ -682,6 +694,7 @@ void CL_PrepRefresh (void)
 
 	// the renderer can now free unneeded stuff
 	re.EndRegistration ();
+	cl.map_registering = false;
 
 	Con_SetStatus (NULL);
 	finish_ms = LOAD_MS (tp);		// sky, fog, casing files, freeing what the map does not use

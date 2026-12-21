@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
 // what the host reads of the client's state
 #include "../../client/client.h"
 #include "../replay/rrtext.h"
+#include "../loaders/assets.h"
 #include "host.h"
 
 refexport_t	re;
@@ -198,6 +199,44 @@ static void Host_Demo_f (void)
 	Com_Printf ("host_demo playing %d speed %g messages %d\n", SV_DemoPlaying (), SV_DemoSpeed (), SV_DemoFrames ());
 }
 
+// host_unprep: what a vid_restart does to the client before the renderer is loaded again (sdl/vid_sdl.c): the world is no
+// longer registered, while the sounds stay; the next frame registers the map again
+static void Host_Unprep_f (void)
+{
+	cl.refresh_prepped = false;
+}
+
+// host_regs: how many map registrations the renderer has begun (re.BeginRegistration); host_state: the client's state and the
+// server's
+static int	host_registrations;
+static void	(*host_begin_registration) (char *map);
+
+static void Host_BeginRegistration (char *map)
+{
+	host_registrations++;
+	host_begin_registration (map);
+}
+
+static void	(*host_free_images) (void);
+static int	host_frees;
+
+// the call is a debug event of the log, so that a test sees where in a change of the sources it comes
+static void Host_FreeImages (void)
+{
+	KPLOG (LA_RENDER, LL_DEBUG, "host.freeimages", "n=%d", ++host_frees);
+	host_free_images ();
+}
+
+static void Host_Regs_f (void)
+{
+	Com_Printf ("host_regs %d\n", host_registrations);
+}
+
+static void Host_State_f (void)
+{
+	Com_Printf ("host_state client %d server %d\n", (int)cls.state, (int)Com_ServerState ());
+}
+
 // the null renderer, loaded through its GetRefAPIEx as the engine loads a renderer library (sdl/vid_sdl.c), with
 // the imports it uses
 void VID_Init (void)
@@ -222,6 +261,10 @@ void VID_Init (void)
 	Cmd_AddCommand ("host_menu", Host_Menu_f);
 	Cmd_AddCommand ("host_anykey", Host_AnyKey_f);
 	Cmd_AddCommand ("host_demo", Host_Demo_f);
+	Cmd_AddCommand ("host_unprep", Host_Unprep_f);
+	Cmd_AddCommand ("host_regs", Host_Regs_f);
+	Cmd_AddCommand ("host_state", Host_State_f);
+	Assets_AddCommands ();
 	Host_FrameEventsInit ();
 	Host_ScreenLayersInit ();
 
@@ -240,6 +283,10 @@ void VID_Init (void)
 	re.size = sizeof(re);
 	if (GetRefAPIEx (&ri, &re) != REFEX_ABI || !re.Init (NULL, NULL))
 		Com_Error (ERR_FATAL, "the null renderer did not start");
+	host_begin_registration = re.BeginRegistration;
+	re.BeginRegistration = Host_BeginRegistration;
+	host_free_images = re.FreeImages;
+	re.FreeImages = Host_FreeImages;
 }
 
 void VID_Shutdown (void)

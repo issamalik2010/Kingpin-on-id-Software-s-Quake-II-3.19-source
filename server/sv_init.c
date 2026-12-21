@@ -107,11 +107,12 @@ SV_DownloadIndex
 
 kpded2's download list (server.h, sv.dlnames): a file a game written for kpded2 names with imageindex while the level loads is offered
 to connecting clients in the image configstrings, which every client downloads (SV_WriteConfigstrings; the image names follow at begin,
-SV_Begin_f). Not: a type of file the game does not download (FS_DownloadAllowed: programs, scripts), files outside a directory, files in a PAK.
+SV_Begin_f). Not: a type of file the game does not download (FS_DownloadAllowed: programs, scripts), files outside a directory, files in a PAK, assets a module supplies.
 ================
 */
 static void SV_DownloadIndex (const char *name)
 {
+	fsfrom_t		from;
 	int				i;
 
 	if (sv.state != ss_loading || !allow_download->value || !name[0])
@@ -121,8 +122,8 @@ static void SV_DownloadIndex (const char *name)
 		Com_Printf ("WARNING: %s will not be offered for download\n", name);
 		return;
 	}
-	if (FS_LoadFile ((char *)name, NULL) > 0 && file_from_pak)
-		return;		// every client has the PAKs it needs or downloads them first
+	if (FS_LoadFileFrom ((char *)name, NULL, &from) > 0 && (from.kind == FS_HIT_PACK || from.kind == FS_HIT_MODULE))
+		return;		// every client has the PAKs it needs or downloads them first; a module's asset is never offered
 	for (i = 0; i < sv.num_dlnames; i++)
 		if (!strcmp (sv.dlnames[i], name))
 			return;

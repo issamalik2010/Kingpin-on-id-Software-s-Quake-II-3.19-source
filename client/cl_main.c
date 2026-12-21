@@ -1064,7 +1064,7 @@ static qboolean CL_ServerListPath (char *path, int size)
 
 	if (!cv->string[0])
 		return false;
-	if (cv->string[0] == '/' || cv->string[0] == '\\' || (cv->string[0] && cv->string[1] == ':'))
+	if (FS_PathIsAbsolute (cv->string))
 		Com_sprintf (path, size, "%s", cv->string);
 	else
 		Com_sprintf (path, size, "%s/%s", fs_basedir->string, cv->string);
@@ -1865,6 +1865,50 @@ static qboolean CL_CheckModelSkins (const char *name, int *idx)
 	return true;
 }
 
+/*
+=================
+CL_MapMismatch
+
+Drops the connection: the map's file is not the server's
+=================
+*/
+static _Noreturn void CL_MapMismatch (unsigned map_checksum)
+{
+	strncpy (cl_redl_map, cl.configstrings[CS_MODELS+1], MAX_QPATH - 1);	// for the "redownload" command
+	cl_redl_map[MAX_QPATH - 1] = 0;
+	Com_Error (ERR_DROP, "Local map version differs from server: %i != '%s'\n",
+		map_checksum, cl.configstrings[CS_MAPCHECKSUM]);
+}
+
+// the precache's check of the map it loaded
+static void CL_CheckMapChecksum (unsigned map_checksum)
+{
+	if (map_checksum != atoi(cl.configstrings[CS_MAPCHECKSUM]))
+		CL_MapMismatch (map_checksum);
+}
+
+/*
+=================
+CL_CheckMapFile
+
+The map's file as the asset sources now give it against the server's checksum, as the precache checks it; a file that is
+not there counts as a mismatch
+=================
+*/
+void CL_CheckMapFile (void)
+{
+	void		*buf;
+	int			length;
+	unsigned	map_checksum;
+
+	length = FS_LoadFile (cl.configstrings[CS_MODELS+1], &buf);
+	if (!buf)
+		CL_MapMismatch (0);
+	map_checksum = LittleLong (Com_BlockChecksum (buf, length));
+	FS_FreeFile (buf);
+	CL_CheckMapChecksum (map_checksum);
+}
+
 void CL_RequestNextDownload (void)
 {
 	unsigned	map_checksum;		// for detecting cheater maps
@@ -2146,13 +2190,10 @@ void CL_RequestNextDownload (void)
 		precache_tex = 0;
 
 		CM_LoadMap (cl.configstrings[CS_MODELS+1], true, &map_checksum);
-
-		if (map_checksum != atoi(cl.configstrings[CS_MAPCHECKSUM])) {
-			strncpy (cl_redl_map, cl.configstrings[CS_MODELS+1], MAX_QPATH - 1);	// for the "redownload" command
-			cl_redl_map[MAX_QPATH - 1] = 0;
-			Com_Error (ERR_DROP, "Local map version differs from server: %i != '%s'\n",
-				map_checksum, cl.configstrings[CS_MAPCHECKSUM]);
-		}
+		CL_CheckMapChecksum (map_checksum);
+		// a load that read the file passed the check of it: CL_PrepRefresh need not read it again. One that kept the server's map
+		// (a listen game's, after a change of the asset sources) did not: CL_PrepRefresh checks the new list's file
+		cl.map_check = CM_SourcesStale ();
 	}
 
 	if (precache_check == ENV_CNT+1) {
@@ -2230,10 +2271,14 @@ static int CL_RedlMove (const char *relname)
 	}
 	if (!found)
 	{
-		if (FS_LoadFile ((char *)relname, NULL) != -1)
-			Com_Printf ("redownload: %s is inside a .pak file; it cannot be replaced by a download\n", relname);
-		else
+		fsfrom_t	from;
+
+		if (FS_LoadFileFrom ((char *)relname, NULL, &from) == -1)
 			Com_Printf ("redownload: %s is not on disk\n", relname);
+		else if (from.kind == FS_HIT_MODULE)
+			Com_Printf ("redownload: %s is supplied by a module; it cannot be replaced by a download\n", relname);
+		else
+			Com_Printf ("redownload: %s is inside a .pak file; it cannot be replaced by a download\n", relname);
 	}
 	return found;
 }
@@ -2609,6 +2654,39 @@ void CL_WriteConfiguration (void)
 
 /*
 ===============
+CL_SourcesChange
+
+Before the asset sources change: the sounds stop and are freed, so that they load again from the new sources (every
+sound keeps its handle)
+===============
+*/
+void CL_SourcesChange (void)
+{
+	S_StopAllSounds ();
+	S_FreeSounds ();
+}
+
+/*
+===============
+CL_SourcesProblem
+
+Why a reassembly of the asset sources is refused now, for the client's part of it: the line says the state; NULL when the
+client has no objection (a dedicated server has none)
+===============
+*/
+const char *CL_SourcesProblem (void)
+{
+	if (SCR_Drawing ())
+		return "while a frame is being drawn";
+	if (cl.map_registering)
+		return "during a map registration";
+	if (cls.state == ca_uninitialized && re.BeginRegistration)
+		return "while the client is starting";
+	return NULL;
+}
+
+/*
+===============
 CL_GamedirChange
 
 Before the game directory changes: the binds go back to those of main's config.cfg (after the commands already in
@@ -2622,19 +2700,18 @@ void CL_GamedirChange (void)
 
 	if (Key_QueueBindings (va ("%s/config.cfg", FS_BaseGamedir ())))
 		Com_Printf ("Reloaded binds\n");
-	S_StopAllSounds ();
-	S_FreeSounds ();
+	CL_SourcesChange ();
 }
 
 /*
 ===============
-CL_GamedirChanged
+CL_SourcesChanged
 
-After the game directory has changed: the images are freed (the fonts stay), so that they load again from the new
-one; a map in play is registered again before it is next drawn
+After the asset sources have changed: the images are freed (the fonts stay), so that they load again from the new
+sources; a map in play is registered again before it is next drawn
 ===============
 */
-void CL_GamedirChanged (void)
+void CL_SourcesChanged (void)
 {
 	if (cls.state == ca_uninitialized)
 		return;
@@ -2642,6 +2719,22 @@ void CL_GamedirChanged (void)
 	if (re.FreeImages)
 		re.FreeImages ();
 	cl.refresh_prepped = false;
+	cl.map_check = true;
+}
+
+/*
+===============
+CL_ReloadSounds
+
+After a reassembly of the asset sources: with a map in play every named sound loads again at once, on this thread; a sound
+that is not in play loads when it is first started. The number of sounds loaded (0 with no sound started); -1 with no map in play
+===============
+*/
+int CL_ReloadSounds (void)
+{
+	if (cls.state != ca_active)
+		return -1;
+	return S_LoadAllSounds ();
 }
 
 
