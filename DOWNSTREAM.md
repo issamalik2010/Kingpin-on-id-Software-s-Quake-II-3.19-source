@@ -38,7 +38,7 @@ Each point, once offered, is listed here with its public header, whose comment i
 | Extension point | Header | Macro | What it is for |
 |---|---|---|---|
 | Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to, read, change and hide the scene's entries, to draw in two dimensions, to do its own work once a frame. |
-| Screen layers | `client/kpscreen.h` | `KP_HAVE_SCREEN_LAYERS` | A module's layer is pushed on the engine's menu stack, as upstream's menus are: it draws in two dimensions and takes the keys, characters and mouse while it is on top (with `KP_LAYER_GAME`, only the keys it accepts). |
+| Screen layers | `client/kpscreen.h` | `KP_HAVE_SCREEN_LAYERS` | A module's layer is pushed on the engine's menu stack, as upstream's menus are: it draws in two dimensions and takes the keys, characters and mouse while it is on top (with `KP_LAYER_GAME`, only the keys it accepts). A module can also add a line to the Options menu that pushes its layer, and a line to Customize Controls for one of its commands. |
 
 ### Agreed, not yet offered
 
@@ -157,6 +157,11 @@ on the stack with (those of the push that put it there, or of its last push sinc
 structure `kpscreen_t` ends with two read-only members, `console_scale` and `chat_top_y`, for a module that places its
 own items by the console's text and the chat lines. A push can come from server text through the module's own command; a module pushes a layer meant for the
 player alone from a command that tests `Cmd_FromServer`, not from the value of a console variable.
+The point also offers `KP_MenuEntryAdd` and `KP_ControlAdd` (with `kpmenuentry_t`, `kpcontrol_t`, `KPMENUENTRY_INIT`,
+`KPCONTROL_INIT`, `KP_MenuEntryRemove` and `KP_ControlRemove`), which add a line to upstream's Options menu that pushes the
+module's layer over it, and a line to Customize Controls that binds keys to one of the module's own commands (up to 3
+entries and 64 controls, and Customize Controls scrolls when its lines do not fit); the lines go with the module's
+Shutdown call as its layers do.
 
 The extended renderer table gains `Draw2DQuads` and `DrawCharStyle` (`ref_gl/ref_ex.h`, appended after `FreeImages`,
 frozen from the release that carries them). `Draw2DQuads` clamps a picture to its own edges, or repeats it where s or t

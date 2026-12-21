@@ -14,6 +14,7 @@ See the GNU General Public License for more details.
 */
 // the client's screen layers: the registered layers, the menu stack they are pushed on and the input of its top
 // (kpscreen.h)
+#include <ctype.h>
 #include "client.h"
 #include "kpscreen.h"
 
@@ -40,8 +41,30 @@ typedef struct
 	int				flags;		// the pointer mode (kppointer_t, or KP_POINTER_GAME), KP_LAYER_OVER and KP_LAYER_GAME
 } layer_t;
 
+// a line of a menu: a copy of what the registrant gave, in registration order
+typedef struct
+{
+	int				handle;
+	int				module;		// the module whose call registered it (KP_ModuleCalling), -1 for none
+	int				layer;		// the layer an entry pushes
+	int				pointer;	// the entry's kppointer_t
+	char			label[KP_MAX_LINE_LABEL + 1];
+} entry_t;
+
+typedef struct
+{
+	int				handle;
+	int				module;
+	char			label[KP_MAX_LINE_LABEL + 1];
+	char			command[KP_MAX_CONTROL_COMMAND + 1];
+} control_t;
+
 static registrant_t	regs[KP_MAX_UPSTREAM_LAYERS + MAX_REGISTRANTS];	// upstream's first
-static int			last_handle;	// handles are never reused
+static int			last_handle;	// handles are never reused, and one sequence serves layers, entries and controls
+static entry_t		entries[KP_MAX_MENU_ENTRIES];
+static int			num_entries;
+static control_t	controls[KP_MAX_CONTROLS];
+static int			num_controls;
 static layer_t		stack[MAX_STACK];
 static int			depth;
 static int			detach_added;	// KP_ModulesAddDetach has been called
@@ -84,6 +107,15 @@ static registrant_t *Top (void)
 // the member's value when the registration's size reaches it, else NULL
 #define CALL_OF(layer, m)	((layer)->size >= (int)CALL_END (m) ? (layer)->m : NULL)
 
+// the first registration of a module, of any kind, has upstream remove what the module leaves after its Shutdown
+static void EnsureDetach (void)
+{
+	if (detach_added)
+		return;
+	KP_ModulesAddDetach (RemoveModule);
+	detach_added = 1;
+}
+
 static int Add (const kpscreenlayer_t *layer, void *user, int first, int count)
 {
 	registrant_t	*r;
@@ -107,11 +139,8 @@ static int Add (const kpscreenlayer_t *layer, void *user, int first, int count)
 		Com_Printf ("screen layers: the table holds %i layers, one more is not added\n", count);
 		return 0;
 	}
-	if (first && !detach_added)
-	{
-		KP_ModulesAddDetach (RemoveModule);
-		detach_added = 1;
-	}
+	if (first)
+		EnsureDetach ();
 	r = &regs[i];
 	memset (&r->calls, 0, sizeof(r->calls));
 	r->calls.size = (int)sizeof (r->calls);
@@ -452,11 +481,36 @@ static void Unstack (int i, qboolean popped, qboolean call)
 		r->calls.LayerPopped (r->user);
 }
 
+static void DropEntry (int i)
+{
+	memmove (&entries[i], &entries[i + 1], (num_entries - i - 1) * sizeof(entries[0]));
+	num_entries--;
+}
+
+static void DropControl (int i)
+{
+	memmove (&controls[i], &controls[i + 1], (num_controls - i - 1) * sizeof(controls[0]));
+	num_controls--;
+}
+
+// the entries that push the layer leave the menu
+static void RemoveEntriesOf (int layer)
+{
+	int		i;
+
+	for (i = num_entries - 1; i >= 0; i--)
+	{
+		if (entries[i].layer == layer)
+			DropEntry (i);
+	}
+}
+
 // takes a module's layer off the stack and out of the table; call: the layer's KeyCancelled is called
 static void Detach (registrant_t *r, qboolean call)
 {
 	int		i = StackIndex (r), handle = r->handle;
 
+	RemoveEntriesOf (handle);
 	if (i >= 0)
 		Unstack (i, false, call);
 	if (r->handle == handle)		// a KeyCancelled may have registered into the slot again
@@ -474,21 +528,58 @@ void KP_ScreenLayerRemove (int handle)
 		CallEnd (false, "call=remove handle=%d", handle);
 }
 
-// a module's Shutdown has ended: its layers are removed, and the module is not called any more (KP_ModulesAddDetach)
+// the module's controls leave the menu: how many
+static int RemoveControlsOf (int module)
+{
+	int		i, n = 0;
+
+	for (i = num_controls - 1; i >= 0; i--)
+	{
+		if (controls[i].module == module)
+		{
+			DropControl (i);
+			n++;
+		}
+	}
+	return n;
+}
+
+// the module's entries leave the menu: how many
+static int RemoveEntriesOfModule (int module)
+{
+	int		i, n = 0;
+
+	for (i = num_entries - 1; i >= 0; i--)
+	{
+		if (entries[i].module == module)
+		{
+			DropEntry (i);
+			n++;
+		}
+	}
+	return n;
+}
+
+// a module's Shutdown has ended: its controls, entries and layers are removed, and the module is not called any more
+// (KP_ModulesAddDetach)
 static void RemoveModule (int module)
 {
-	int		i, n = 0, opened = KP_ScreenLayersNoteBegin ();
+	int		i, layers = 0, opened = KP_ScreenLayersNoteBegin ();
+	int		removed_controls = RemoveControlsOf (module), removed_entries = RemoveEntriesOfModule (module);
 
 	for (i = KP_MAX_UPSTREAM_LAYERS; i < (int)(sizeof(regs) / sizeof(regs[0])); i++)
 	{
 		if (regs[i].handle && regs[i].module == module)
 		{
 			Detach (&regs[i], false);
-			n++;
+			layers++;
 		}
 	}
-	if (n)
-		Com_DPrintf ("screen layers: %d layers of module %d removed\n", n, module);
+	if (removed_entries || removed_controls)
+		Com_DPrintf ("screen layers: %d layers, %d menu entries, %d controls of module %d removed\n", layers,
+			removed_entries, removed_controls, module);
+	else if (layers)
+		Com_DPrintf ("screen layers: %d layers of module %d removed\n", layers, module);
 	if (opened)
 		CallEnd (false, "call=detach handle=%d", module);
 }
@@ -890,4 +981,243 @@ void KP_ScreenLayersMouse (float dx, float dy, float x, float y)
 		return;
 	scale = SCR_MenuScale ();
 	r->calls.MouseMoved (r->user, dx / scale, dy / scale, x / scale, y / scale);
+}
+
+// ---- menu entries and controls ----
+
+static int FindEntry (int handle)
+{
+	int		i;
+
+	for (i = 0; handle > 0 && i < num_entries; i++)
+	{
+		if (entries[i].handle == handle)
+			return i;
+	}
+	return -1;
+}
+
+static int FindControl (int handle)
+{
+	int		i;
+
+	for (i = 0; handle > 0 && i < num_controls; i++)
+	{
+		if (controls[i].handle == handle)
+			return i;
+	}
+	return -1;
+}
+
+// whether the size of a menu entry or control registration is refused: the line says so
+static qboolean RegistrationSizeRefused (const char *what, int size, int end, int full)
+{
+	if (size >= end && size <= full)
+		return false;
+	Com_Printf ("screen layers: a %s of size %i is refused (%i to %i)\n", what, size, end, full);
+	return true;
+}
+
+// whether the label is refused: 1 to KP_MAX_LINE_LABEL characters from 32 to 126
+static qboolean LabelRefused (const char *label)
+{
+	size_t	i, n = label ? strlen (label) : 0;
+
+	for (i = 0; i < n && isprint ((unsigned char)label[i]); i++)
+		;
+	if (n >= 1 && n <= KP_MAX_LINE_LABEL && i == n)
+		return false;
+	Com_Printf ("screen layers: a label that is not 1 to %i characters of 32 to 126 is refused\n", KP_MAX_LINE_LABEL);
+	return true;
+}
+
+// whether the text is prefix_name or +prefix_name (KP-RFC 0001 section 9): a prefix of 2 to 8 letters and digits, the
+// first a letter, that is not KP in any case, then _, then letters, digits and _. *button is set for the + form. The
+// tail holds nothing the keys menu's bind line would split at (a quote, a semicolon, a line break)
+static qboolean CommandForm (const char *c, qboolean *button)
+{
+	int		n = 0;
+
+	*button = *c == '+';
+	c += *button;
+	if (!isalpha ((unsigned char)*c))
+		return false;
+	while (isalnum ((unsigned char)c[n]))
+		n++;
+	if (n < 2 || n > 8 || c[n] != '_' || (n == 2 && tolower ((unsigned char)c[0]) == 'k'
+		&& tolower ((unsigned char)c[1]) == 'p'))
+		return false;
+	c += n + 1;
+	if (!*c)
+		return false;
+	while (isalnum ((unsigned char)*c) || *c == '_')
+		c++;
+	return !*c;
+}
+
+// why the command is refused as a control's, NULL when it is not: not the form, already a control, not registered (for
+// +name: with its -name). name is a copy of it that Cmd_Exists takes
+static const char *CommandProblem (const char *command, char *name)
+{
+	qboolean	button;
+	int			i;
+
+	if (!command || strlen (command) > KP_MAX_CONTROL_COMMAND || !CommandForm (command, &button))
+		return "is not prefix_name or +prefix_name of at most 31 characters";
+	strcpy (name, command);
+	for (i = 0; i < num_controls; i++)
+	{
+		if (!Q_stricmp (controls[i].command, name))
+			return "is already a control";
+	}
+	if (!Cmd_Exists (name))
+		return "is not a registered command";
+	name[0] = '-';
+	if (button && !Cmd_Exists (name))
+		return "has no registered - command";
+	return NULL;
+}
+
+// whether the entry is refused: the line says why
+static qboolean EntryRefused (const kpmenuentry_t *entry)
+{
+	registrant_t	*l;
+
+	if (!entry)
+	{
+		Com_Printf ("screen layers: a menu entry of no struct is refused\n");
+		return true;
+	}
+	if (RegistrationSizeRefused ("menu entry", entry->size, (int)REFEX_END (kpmenuentry_t, pointer),
+		(int)sizeof (*entry)) || LabelRefused (entry->label))
+		return true;
+	l = Find (entry->layer);
+	if (!l || l->upstream || l->module != KP_ModuleCalling ())
+		Com_Printf ("screen layers: a menu entry for %i, which is not a layer of the same registrant, is refused\n",
+			entry->layer);
+	else if (entry->pointer != KP_POINTER_SYSTEM && entry->pointer != KP_POINTER_OWN)
+		Com_Printf ("screen layers: pointer %i is refused for a menu entry (1 the system's, 2 the layer's own)\n",
+			entry->pointer);
+	else if (num_entries == KP_MAX_MENU_ENTRIES)
+		Com_Printf ("screen layers: the Options menu holds %i entries, one more is not added\n", KP_MAX_MENU_ENTRIES);
+	else
+		return false;
+	return true;
+}
+
+int KP_MenuEntryAdd (const kpmenuentry_t *entry)
+{
+	entry_t		*e;
+
+	if (EntryRefused (entry))
+		return 0;
+	EnsureDetach ();
+	e = &entries[num_entries++];
+	e->handle = ++last_handle;
+	e->module = KP_ModuleCalling ();
+	e->layer = entry->layer;
+	e->pointer = entry->pointer;
+	strcpy (e->label, entry->label);
+	return e->handle;
+}
+
+void KP_MenuEntryRemove (int handle)
+{
+	int		i = FindEntry (handle);
+
+	if (i >= 0)
+		DropEntry (i);
+}
+
+// whether the control is refused: the line says why, with the command up to 40 characters and no further than its first
+// unprintable one (the module's string may hold anything), and "..." where it stops short
+static qboolean ControlRefused (const kpcontrol_t *control)
+{
+	char			name[KP_MAX_CONTROL_COMMAND + 1];
+	const char		*problem, *text;
+	int				n = 0;
+
+	if (!control)
+	{
+		Com_Printf ("screen layers: a control of no struct is refused\n");
+		return true;
+	}
+	if (RegistrationSizeRefused ("control", control->size, (int)REFEX_END (kpcontrol_t, command),
+		(int)sizeof (*control)) || LabelRefused (control->label))
+		return true;
+	problem = CommandProblem (control->command, name);
+	if (problem)
+	{
+		text = control->command ? control->command : "(none)";
+		while (n < 40 && isprint ((unsigned char)text[n]))
+			n++;
+		Com_Printf ("screen layers: the command %.*s%s %s, so the control is refused\n", n, text, text[n] ? "..." : "",
+			problem);
+	}
+	else if (num_controls == KP_MAX_CONTROLS)
+		Com_Printf ("screen layers: Customize Controls holds %i controls, one more is not added\n", KP_MAX_CONTROLS);
+	else
+		return false;
+	return true;
+}
+
+int KP_ControlAdd (const kpcontrol_t *control)
+{
+	control_t	*c;
+
+	if (ControlRefused (control))
+		return 0;
+	EnsureDetach ();
+	c = &controls[num_controls++];
+	c->handle = ++last_handle;
+	c->module = KP_ModuleCalling ();
+	strcpy (c->label, control->label);
+	strcpy (c->command, control->command);
+	return c->handle;
+}
+
+void KP_ControlRemove (int handle)
+{
+	int		i = FindControl (handle);
+
+	if (i >= 0)
+		DropControl (i);
+}
+
+int KP_MenuEntryLine (int i, kpentryline_t *line)
+{
+	if (i < 0 || i >= num_entries)
+		return 0;
+	line->handle = entries[i].handle;
+	memcpy (line->label, entries[i].label, sizeof(line->label));
+	return 1;
+}
+
+int KP_ControlLine (int i, kpcontrolline_t *line)
+{
+	if (i < 0 || i >= num_controls)
+		return 0;
+	line->handle = controls[i].handle;
+	memcpy (line->label, controls[i].label, sizeof(line->label));
+	memcpy (line->command, controls[i].command, sizeof(line->command));
+	return 1;
+}
+
+int KP_MenuEntryPush (int handle)
+{
+	int		i = FindEntry (handle), layer, pointer;
+
+	if (i < 0)
+		return 0;
+	layer = entries[i].layer;
+	pointer = entries[i].pointer;
+	// a layer already stacked (under the menus, after a declined Escape) would take the menus off with it when it came
+	// back to the top: it leaves first, and is pushed over the menu that chose it
+	KP_ScreenLayerPop (layer);
+	return KP_ScreenLayerPush (layer, pointer | KP_LAYER_OVER);
+}
+
+int KP_ControlListed (int handle)
+{
+	return FindControl (handle) >= 0;
 }

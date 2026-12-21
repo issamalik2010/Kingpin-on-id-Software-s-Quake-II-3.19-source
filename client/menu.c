@@ -721,6 +721,150 @@ static menuframework_s	s_keys_menu;
 static menuaction_s		s_keys_actions[NUM_BINDNAMES];
 static menuseparator_s	s_keys_blanklines[NUM_BINDNAMES];
 
+// the lines modules added (kpscreen.h), after one empty line, as the menu's own copies: line NUM_BINDNAMES + j is the
+// j-th of them
+static kpcontrolline_t	s_keys_module[KP_MAX_CONTROLS];
+static menuaction_s		s_keys_module_actions[KP_MAX_CONTROLS];
+static menuseparator_s	s_keys_module_gap;
+static int				s_keys_module_count;
+
+// with more lines than fit above the status bar (at 640x480 upstream's and 7 of the module's), the menu scrolls: the
+// menu's first and nshown are the window, and its y is s_keys_top less the rows above the window
+static int				s_keys_top;		// the menu's y when it is built
+static int				s_keys_rows;	// the lines that fit above the status bar
+
+_Static_assert( NUM_BINDNAMES + 1 + KP_MAX_CONTROLS <= MAXMENUITEMS, "the controls menu's lines fit a menu" );
+
+// the command that keys are bound to on a line
+static char *M_LineCommand( int index )
+{
+	return index < (int)NUM_BINDNAMES ? bindnames[index][0] : s_keys_module[index - NUM_BINDNAMES].command;
+}
+
+// whether keys may be bound or cleared on a line: a module's line only while the module's control is registered
+static qboolean M_LineListed( int index )
+{
+	return index < (int)NUM_BINDNAMES || KP_ControlListed( s_keys_module[index - NUM_BINDNAMES].handle );
+}
+
+// an empty line at row
+static void Keys_AddGap( menuseparator_s *s, int row )
+{
+	memset( s, 0, sizeof( *s ) );
+	s->generic.type = MTYPE_SEPARATOR;
+	s->generic.y = row * keys_pitch;
+	Menu_AddItem( &s_keys_menu, ( void * ) s );
+}
+
+// a line at row that binds keys to the command of line (M_LineCommand)
+static void Keys_AddLine( menuaction_s *a, int line, int row, const char *name )
+{
+	memset( a, 0, sizeof( *a ) );
+	a->generic.type	= MTYPE_ACTION;
+	a->generic.flags	= QMF_GRAYED;
+	a->generic.y		= row * keys_pitch;
+	a->generic.ownerdraw = DrawKeyBindingFunc;
+	a->generic.localdata[0] = line;
+	a->generic.name	= name;
+	Menu_AddItem( &s_keys_menu, ( void * ) a );
+}
+
+static void Keys_AddModuleLines( void )
+{
+	int j;
+
+	for ( j = 0; j < KP_MAX_CONTROLS && KP_ControlLine( j, &s_keys_module[j] ); j++ )
+		;
+	s_keys_module_count = j;
+	if ( !s_keys_module_count )
+		return;
+
+	Keys_AddGap( &s_keys_module_gap, NUM_BINDNAMES );
+	for ( j = 0; j < s_keys_module_count; j++ )
+		Keys_AddLine( &s_keys_module_actions[j], NUM_BINDNAMES + j, NUM_BINDNAMES + 1 + j, s_keys_module[j].label );
+}
+
+// whether the lines scroll: a module added a line and they do not fit above the status bar
+static qboolean Keys_Scrolls( void )
+{
+	return s_keys_module_count && s_keys_menu.nitems > s_keys_rows;
+}
+
+// the window of lines shown: all of them when they fit or no module added a line, else the cursor's line and the
+// window (a whole screen of lines, or fewer at the end) around it
+static void Keys_Window( void )
+{
+	menuframework_s *m = &s_keys_menu;
+
+	if ( !Keys_Scrolls() )
+	{
+		m->first = m->nshown = 0;
+		m->y = s_keys_top;
+		return;
+	}
+
+	if ( m->cursor < m->first )
+		m->first = m->cursor;
+	else if ( m->cursor >= m->first + s_keys_rows )
+		m->first = m->cursor - s_keys_rows + 1;
+	if ( m->first > m->nitems - s_keys_rows )
+		m->first = m->nitems - s_keys_rows;
+	if ( m->first < 0 )
+		m->first = 0;
+	m->nshown = s_keys_rows;
+	m->y = s_keys_top - m->first * keys_pitch;
+}
+
+// how far a key moves the cursor when the lines scroll, 0 for any other key
+static int Keys_ScrollStep( int key )
+{
+	switch ( key )
+	{
+	case K_KP_PGUP:
+	case K_PGUP:
+		return 1 - s_keys_rows;
+	case K_KP_PGDN:
+	case K_PGDN:
+		return s_keys_rows - 1;
+	case K_KP_HOME:
+	case K_HOME:
+		return -s_keys_menu.nitems;
+	case K_KP_END:
+	case K_END:
+		return s_keys_menu.nitems;
+	case K_MWHEELUP:
+		return -MENU_WHEEL_LINES;
+	case K_MWHEELDOWN:
+		return MENU_WHEEL_LINES;
+	}
+	return 0;
+}
+
+// the keys that move the cursor by more than a line when the lines scroll: false for any other key, or when the lines
+// fit. A step that ends on an empty line goes on in its direction.
+static qboolean Keys_Scroll( int key )
+{
+	menuframework_s *m = &s_keys_menu;
+	int step, old = m->cursor;
+
+	if ( !Keys_Scrolls() )
+		return false;
+	step = Keys_ScrollStep( key );
+	if ( !step )
+		return false;
+
+	Keys_Window();		// first as the cursor has it, before the step (other keys may have moved it)
+	m->first += step;
+	m->cursor += step;
+	if ( m->cursor < 0 )
+		m->cursor = 0;
+	if ( m->cursor > m->nitems - 1 )
+		m->cursor = m->nitems - 1;
+	Menu_AdjustCursor( m, step < 0 ? -1 : 1 );
+	Keys_Window();
+	return m->cursor != old;
+}
+
 static void Keys_MenuInit( void )
 {
 	int i;
@@ -736,25 +880,23 @@ static void Keys_MenuInit( void )
 	for ( i = 0; i < (int)NUM_BINDNAMES; i++ )
 	{
 		if ( !bindnames[i][0][0] )
-		{
-			memset( &s_keys_blanklines[i], 0, sizeof( s_keys_blanklines[i] ) );
-			s_keys_blanklines[i].generic.type = MTYPE_SEPARATOR;
-			s_keys_blanklines[i].generic.y = i * keys_pitch;
-			Menu_AddItem( &s_keys_menu, ( void * ) &s_keys_blanklines[i] );
-			continue;
-		}
-		s_keys_actions[i].generic.type	= MTYPE_ACTION;
-		s_keys_actions[i].generic.flags	= QMF_GRAYED;
-		s_keys_actions[i].generic.x		= 0;
-		s_keys_actions[i].generic.y		= i * keys_pitch;
-		s_keys_actions[i].generic.ownerdraw = DrawKeyBindingFunc;
-		s_keys_actions[i].generic.localdata[0] = i;
-		s_keys_actions[i].generic.name	= bindnames[i][1];
-		Menu_AddItem( &s_keys_menu, ( void * ) &s_keys_actions[i] );
+			Keys_AddGap( &s_keys_blanklines[i], i );
+		else
+			Keys_AddLine( &s_keys_actions[i], i, i, bindnames[i][1] );
 	}
+	Keys_AddModuleLines();
+
+	// fewer lines than when it was last open: the cursor stays on a line
+	if ( s_keys_menu.cursor >= s_keys_menu.nitems )
+		s_keys_menu.cursor = s_keys_menu.nitems - 1;
+	Menu_AdjustCursor( &s_keys_menu, 1 );
 
 	Menu_SetStatusBar( &s_keys_menu, "enter to change, backspace to clear" );
 	Menu_Center( &s_keys_menu );
+
+	s_keys_top = s_keys_menu.y;
+	s_keys_rows = ( Menu_StatusBarTop() - s_keys_top ) / keys_pitch;
+	Keys_Window();
 }
 
 static void KeyCursorDrawFunc( menuframework_s *menu )
@@ -770,7 +912,7 @@ static void DrawKeyBindingFunc( void *self )
 	int keys[2];
 	menuaction_s *a = ( menuaction_s * ) self;
 
-	M_FindKeysForCommand( bindnames[a->generic.localdata[0]][0], keys);
+	M_FindKeysForCommand( M_LineCommand( a->generic.localdata[0] ), keys);
 		
 	if (keys[0] == -1)
 	{
@@ -819,10 +961,32 @@ static void M_FindKeysForCommand (char *command, int *twokeys)
 	}
 }
 
+// where the status bar's text ends on the screen, centred as Menu_DrawStatusBar puts it
+static int Keys_StatusEnd( void )
+{
+	int l = s_keys_menu.statusbar ? (int)strlen( s_keys_menu.statusbar ) : 0;
+
+	return ( M_VW() / 16 - l / 2 ) * 8 + l * 8 + M_VW() / 5;
+}
+
 static void Keys_MenuDraw (void)
 {
 	Menu_AdjustCursor( &s_keys_menu, 1 );
+	Keys_Window();
 	Menu_Draw( &s_keys_menu );
+
+	// lines hidden above and below, at the right end of the status bar (the version is at its left end), after
+	// Menu_Draw, whose fill would cover them; left out where the centred status text would reach them (a menu narrower
+	// than about 610). Menu_DrawChar adds M_VW() / 5 to x.
+	if ( s_keys_menu.nshown && Keys_StatusEnd() <= M_VW() - 32 )
+	{
+		int x = M_VW() - M_VW() / 5;
+
+		if ( s_keys_menu.first > 0 )
+			Menu_DrawString( x - 32, Menu_StatusBarTop(), "^" );
+		if ( s_keys_menu.first + s_keys_menu.nshown < s_keys_menu.nitems )
+			Menu_DrawString( x - 16, Menu_StatusBarTop(), "v" );
+	}
 }
 
 static const char *Keys_MenuKey( int key )
@@ -831,13 +995,14 @@ static const char *Keys_MenuKey( int key )
 
 	if ( bind_grab )
 	{	
-		if ( key != K_ESCAPE && key != '`' )
+		if ( key != K_ESCAPE && key != '`' && M_LineListed( item->generic.localdata[0] ) )
 		{
 			char cmd[1024];
+			char *command = M_LineCommand( item->generic.localdata[0] );
 
 			// the new key replaces the command's old keys (as in MonkeyHarris's community patch)
-			M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
-			Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), bindnames[item->generic.localdata[0]][0]);
+			M_UnbindCommand( command );
+			Com_sprintf (cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(key), command);
 			Cbuf_InsertText (cmd);
 		}
 		
@@ -850,14 +1015,19 @@ static const char *Keys_MenuKey( int key )
 	{
 	case K_KP_ENTER:
 	case K_ENTER:
+		if ( !M_LineListed( item->generic.localdata[0] ) )
+			return NULL;		// a control removed while the menu is open
 		KeyBindingFunc( item );
 		return menu_in_sound;
 	case K_BACKSPACE:		// delete bindings
 	case K_DEL:				// delete bindings
 	case K_KP_DEL:
-		M_UnbindCommand( bindnames[item->generic.localdata[0]][0] );
+		if ( M_LineListed( item->generic.localdata[0] ) )
+			M_UnbindCommand( M_LineCommand( item->generic.localdata[0] ) );
 		return menu_out_sound;
 	default:
+		if ( Keys_Scroll( key ) )
+			return menu_move_sound;
 		return Default_MenuKey( &s_keys_menu, key );
 	}
 }
@@ -935,6 +1105,10 @@ static menulist_s		s_options_f12quit_box;			// win_f12quit
 
 static int				s_options_y;
 
+// the lines modules added (kpscreen.h): the menu's own copies, filled when it is built
+static kpentryline_t	s_options_entries[KP_MAX_MENU_ENTRIES];
+static menuaction_s		s_options_entry_actions[KP_MAX_MENU_ENTRIES];
+
 static int			s_crosshair_count;						// SCR_CrosshairCount() when the menu was built
 static char			crosshair_numbers[MAX_CROSSHAIRS + 1][4];
 static const char	*crosshair_names[MAX_CROSSHAIRS + 2];	// "none", the numbers, 0
@@ -975,6 +1149,35 @@ static void Options_Add( void *item, qboolean gap )
 	c->y = s_options_y;
 	s_options_y += 10;
 	Menu_AddItem( &s_options_menu, item );
+}
+
+static void Options_Action( menuaction_s *a, const char *name, void (*callback)( void * ) )
+{
+	a->generic.type = MTYPE_ACTION;
+	a->generic.name = name;
+	a->generic.callback = callback;
+}
+
+// a module's line chosen: its layer goes over this menu (nothing happens when the line has been removed since)
+static void ModuleEntryFunc( void *self )
+{
+	KP_MenuEntryPush( ( ( menuaction_s * ) self )->generic.localdata[0] );
+}
+
+// the modules' lines, after one empty line
+static void Options_AddModuleEntries( void )
+{
+	int i;
+
+	for ( i = 0; i < KP_MAX_MENU_ENTRIES && KP_MenuEntryLine( i, &s_options_entries[i] ); i++ )
+	{
+		menuaction_s *a = &s_options_entry_actions[i];
+
+		memset( a, 0, sizeof( *a ) );
+		Options_Action( a, s_options_entries[i].label, ModuleEntryFunc );
+		a->generic.localdata[0] = s_options_entries[i].handle;
+		Options_Add( a, i == 0 );
+	}
 }
 
 static void Options_List( menulist_s *l, const char *name, const char **names, void (*callback)( void * ) )
@@ -1362,13 +1565,8 @@ void Options_MenuInit( void )
 	Options_List( &s_alt_tab_list, "allow alt-tab/enter", yesno_names, AllowAltTabFunc );
 	Options_List( &s_options_f12quit_box, "allow f12 to quit", yesno_names, F12QuitFunc );
 
-	s_options_customize_options_action.generic.type	= MTYPE_ACTION;
-	s_options_customize_options_action.generic.name	= "customize controls";
-	s_options_customize_options_action.generic.callback = CustomizeControlsFunc;
-
-	s_options_console_action.generic.type	= MTYPE_ACTION;
-	s_options_console_action.generic.name	= "go to console";
-	s_options_console_action.generic.callback = ConsoleFunc;
+	Options_Action( &s_options_customize_options_action, "customize controls", CustomizeControlsFunc );
+	Options_Action( &s_options_console_action, "go to console", ConsoleFunc );
 
 	ControlsSetMenuItemValues();
 
@@ -1411,6 +1609,11 @@ void Options_MenuInit( void )
 
 	Options_Add( &s_options_customize_options_action, true );
 	Options_Add( &s_options_console_action, false );
+	Options_AddModuleEntries();
+
+	// fewer lines than when it was last open: the cursor stays on a line
+	if ( s_options_menu.cursor >= s_options_menu.nitems )
+		s_options_menu.cursor = s_options_menu.nitems - 1;
 
 	Menu_Center( &s_options_menu );
 }
@@ -2389,7 +2592,7 @@ JOIN SERVER MENU
 =============================================================================
 */
 #define MAX_LOCAL_SERVERS	128		// servers kept (broadcast answers, the address book and servers.txt)
-#define JS_MAX_ROWS			40		// rows on screen at most (the menu holds 64 items, 3 are fixed)
+#define JS_MAX_ROWS			40		// rows on screen at most
 #define JS_COLS				SRVL_MAX_COLS	// the most characters of one row; the row width follows the screen (js_layout, see JoinServer_MenuInit)
 #define JS_FIRST_ROW		3		// the menu items before the rows: address book, title, refresh
 
@@ -2800,11 +3003,11 @@ const char *JoinServer_MenuKey( int key )
 		break;
 	case K_MWHEELUP:
 		if (js_first > 0)
-			scroll = -3;
+			scroll = -MENU_WHEEL_LINES;
 		break;
 	case K_MWHEELDOWN:
 		if (js_first + nvis < count)
-			scroll = 3;
+			scroll = MENU_WHEEL_LINES;
 		break;
 	}
 
@@ -4713,30 +4916,60 @@ static void M_DrawVersion (void)
 	M_DrawText (2, M_VH () - 10, text);
 }
 
+// the text in lines of at most width characters, broken between words, each after the first indented by indent
+// spaces, the first line at y and the next 11 lower
+static void M_DrawWrapped (const char *text, int width, int indent, int y)
+{
+	int		start = 0, n, end, line = 0;
+
+	while (text[start])
+	{
+		char	buf[80];
+		int		room = width - (line ? indent : 0);
+
+		// the longest run of whole words that fits
+		for (n = 0, end = 0; text[start + n] && n < room; n++)
+		{
+			if (text[start + n + 1] == ' ' || !text[start + n + 1])
+				end = n + 1;
+		}
+		if (!end)
+			end = room;
+		memset (buf, ' ', line ? indent : 0);
+		memcpy (buf + (line ? indent : 0), text + start, end);
+		buf[(line ? indent : 0) + end] = 0;
+		M_DrawText (2, y + line * 11, buf);
+		start += end;
+		while (text[start] == ' ')
+			start++;
+		line++;
+	}
+}
+
 /*
 =================
 M_DrawGamedirNote
 
 Once the game directory has changed, the menus whose settings are saved in config.cfg (options, controls, video and
-player setup) say above the version that their changes are not saved.
+player setup) say above the version that their changes are not saved. Beside the lines modules add to the controls menu
+(their labels reach back to x 258) the same text is wrapped to 30 characters, which end by x 242, and starts higher so
+that its lines do not run into the bottom of the screen.
 =================
 */
 static void M_DrawGamedirNote (void (*draw) (void))
 {
-	static const char	*const note[] = {
-		"Note: Changes made now will be lost the next",
-		"      time Kingpin is run. Changes should be",
-		"      made without playing a mod to keep them."
-	};
-	int		i;
+	static const char	note[] = "Note: Changes made now will be lost the next time Kingpin is run. Changes should be "
+		"made without playing a mod to keep them.";
 
 	if (!fs_gamedir_changed)
 		return;
 	if (draw != Options_MenuDraw && draw != Keys_MenuDraw && draw != VID_MenuDraw && draw != PlayerConfig_MenuDraw)
 		return;
 
-	for (i = 0; i < (int)(sizeof(note) / sizeof(note[0])); i++)
-		M_DrawText (2, M_VH () - 50 + i * 11, note[i]);
+	if (draw == Keys_MenuDraw && s_keys_module_count)
+		M_DrawWrapped (note, 30, 0, M_VH () - 71);
+	else
+		M_DrawWrapped (note, 46, 6, M_VH () - 50);
 }
 
 /*
