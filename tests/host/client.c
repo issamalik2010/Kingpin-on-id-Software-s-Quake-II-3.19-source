@@ -31,7 +31,6 @@ static void VID_NewWindow (int width, int height)
 }
 
 int Key_StringToKeynum (char *str);		// keys.c
-extern int	m_menudepth;					// menu.c
 
 static int	host_numlock = 1;
 
@@ -134,6 +133,28 @@ static void Host_ConHas_f (void)
 	Com_Printf ("host_conhas [%s] %d\n", Cmd_Argv (1), n);
 }
 
+// host_lastevent EVENT: the text of the newest record in the log's ring that is the event EVENT ("input.key"), as
+// "host_lastevent TEXT", or "host_lastevent EVENT none"
+static void Host_LastEvent_f (void)
+{
+	static char	buf[4096];
+	const char	*event = Cmd_Argv (1);
+	size_t		len = strlen (event);
+	unsigned	seq = KPLog_Next (), first = KPLog_First ();
+	logrecord_t	r;
+
+	while (seq-- > first)
+	{
+		if (KPLog_Record (seq, &r, buf, sizeof(buf)) && (r.flags & LF_EVENT)
+			&& !strncmp (r.text, event, len) && r.text[len] == ' ')
+		{
+			Com_Printf ("host_lastevent %s\n", r.text);
+			return;
+		}
+	}
+	Com_Printf ("host_lastevent %s none\n", event);
+}
+
 // host_numlock 0|1: what Sys_NumLockOn says
 static void Host_NumLock_f (void)
 {
@@ -158,10 +179,17 @@ static void Host_KeyDest_f (void)
 	Com_Printf ("host_keydest %s\n", keydest_names[cls.key_dest]);
 }
 
-// host_menu: how many menus are open (M_PushMenu's stack) and where the keys go
+// host_menu: how many menus are open (the screen layers' stack) and where the keys go
 static void Host_Menu_f (void)
 {
-	Com_Printf ("host_menu depth %d keys %s\n", m_menudepth, keydest_names[cls.key_dest]);
+	Com_Printf ("host_menu depth %d keys %s\n", KP_ScreenLayerDepth (), keydest_names[cls.key_dest]);
+}
+
+// host_anykey LABEL: how many keys are held down (BUTTON_ANY's count), after the label: a scene gives each check its
+// own label, so that an earlier line with the same count does not stand for a later check
+static void Host_AnyKey_f (void)
+{
+	Com_Printf ("host_anykey %s %d\n", Cmd_Argv (1), anykeydown);
 }
 
 // host_demo: whether a demo is playing, at what speed (0 is stopped) and how many of its messages have been played
@@ -187,12 +215,15 @@ void VID_Init (void)
 	Cmd_AddCommand ("host_numlock", Host_NumLock_f);
 	Cmd_AddCommand ("host_charcode", Host_CharCode_f);
 	Cmd_AddCommand ("host_conhas", Host_ConHas_f);
+	Cmd_AddCommand ("host_lastevent", Host_LastEvent_f);
 	Cmd_AddCommand ("host_conline", Host_ConLine_f);
 	Cmd_AddCommand ("host_chatline", Host_ChatLine_f);
 	Cmd_AddCommand ("host_keydest", Host_KeyDest_f);
 	Cmd_AddCommand ("host_menu", Host_Menu_f);
+	Cmd_AddCommand ("host_anykey", Host_AnyKey_f);
 	Cmd_AddCommand ("host_demo", Host_Demo_f);
 	Host_FrameEventsInit ();
+	Host_ScreenLayersInit ();
 
 	memset (&ri, 0, sizeof(ri));
 	ri.size = sizeof(ri);
@@ -261,6 +292,20 @@ void IN_GrabMouse (qboolean grab)
 }
 
 qboolean IN_ReadMouse (int *mx, int *my)
+{
+	return false;
+}
+
+qboolean IN_MouseGrabbed (void)
+{
+	return false;
+}
+
+void IN_LayerPointer (int mode)
+{
+}
+
+qboolean IN_PointerPosition (float *x, float *y)
 {
 	return false;
 }

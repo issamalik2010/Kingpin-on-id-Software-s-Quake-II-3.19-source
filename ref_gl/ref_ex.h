@@ -148,6 +148,21 @@ typedef refexport_retail_t	(*GetRefAPI_t) (refimport_retail_t);
 
 // ---- the extended interface (GetRefAPIEx) ----
 
+// a vertex of Draw2DQuads: a point of the 2D screen, the picture's coordinates there (0..1 across it) and a colour (0..1)
+typedef struct
+{
+	float	x, y;
+	float	s, t;
+	float	rgba[4];
+} r2dvert_t;
+
+// Draw2DQuads flags
+#define R2D_ADDITIVE			0x00000001	// added to what is under it (its colour times its alpha) instead of blended over it
+#define R2D_REPEAT				0x00000002	// the picture repeats where s or t lies outside 0..1 (otherwise its edge texels)
+
+// DrawCharStyle styles
+#define R2D_CHAR_ITALIC			0x00000001	// slanted: the character's top edge is moved right by a quarter of its height
+
 typedef struct refexport_s
 {
 	int			size;				// set by the engine before the call (its sizeof); the renderer fills no byte past it
@@ -174,6 +189,17 @@ typedef struct refexport_s
 	// frees every image but the fonts and the renderer's own; each loads again from the game directories when it is
 	// next drawn or registered
 	void	(*FreeImages) (void);
+	// count quads (4 vertices each, in order around the quad) in the 2D screen (Set2DScale applies), blended; each is the
+	// triangles of its vertices 0 1 2 and 0 2 3, the colours interpolated over each. name as DrawPic; NULL = the colours
+	// alone (solid or gradient). s and t run 0..1 across the picture. A picture is clamped to its own edges unless
+	// R2D_REPEAT is set: outside 0..1, s and t give its edge texels, or with R2D_REPEAT the picture again (its own
+	// wrap mode is put back afterwards). NULL name ignores R2D_REPEAT.
+	// flags: 0, R2D_ADDITIVE and R2D_REPEAT. A missing picture, verts NULL, count below 1 or a flag bit not defined
+	// here draws nothing
+	void	(*Draw2DQuads) (char *name, const r2dvert_t *verts, int count, unsigned flags);
+	// DrawChar in a colour (rgba, 0..1; rgba[3] multiplies the font's alpha) and a style (0 or R2D_CHAR_ITALIC). rgba NULL
+	// or a style bit not defined here draws nothing
+	void	(*DrawCharStyle) (int x, int y, int num, const float *rgba, unsigned style);
 } refexport_t;
 
 typedef struct refimport_s
@@ -222,6 +248,7 @@ typedef int	(*GetRefVersion_t) (const char **text);
 _Static_assert (sizeof (refexport_retail_t) == 33 * sizeof (void *), "refexport_retail_t size");
 _Static_assert (sizeof (refimport_retail_t) == 17 * sizeof (void *), "refimport_retail_t size");
 _Static_assert (sizeof (void *) != 4 || REFDEF_SIZE_RETAIL == 0x80, "refdef_t retail size");
+_Static_assert (sizeof (r2dvert_t) == 32, "r2dvert_t size");
 
 // the sizes of the structures the engine shares with the renderer and the game library, on 32-bit builds (those of
 // Kingpin 1.21) and on 64-bit ones. The engine and the renderer define them in their own copies of ref.h and

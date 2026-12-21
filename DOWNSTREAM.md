@@ -38,6 +38,7 @@ Each point, once offered, is listed here with its public header, whose comment i
 | Extension point | Header | Macro | What it is for |
 |---|---|---|---|
 | Frame events | `client/kpframe.h` | `KP_HAVE_FRAME_EVENTS` | A module is called while the client builds a scene, draws the view and finishes a frame: to add to, read, change and hide the scene's entries, to draw in two dimensions, to do its own work once a frame. |
+| Screen layers | `client/kpscreen.h` | `KP_HAVE_SCREEN_LAYERS` | A module's layer is pushed on the engine's menu stack, as upstream's menus are: it draws in two dimensions and takes the keys, characters and mouse while it is on top (with `KP_LAYER_GAME`, only the keys it accepts). |
 
 ### Agreed, not yet offered
 
@@ -45,21 +46,6 @@ What upstream and downstreams have agreed for the initial points before their he
 Upstream changes an entry only with an entry in the change section below. When a point is offered, its header carries
 the agreement and the entry here is removed. The fourth initial point, asset sources, is specified in KP-RFC 0001
 section 11.
-
-**Screen layers** (`KP_HAVE_SCREEN_LAYERS`). A module registers a layer on the engine's menu stack, the same stack
-upstream's own menus use.
-
-- While a layer is on top of the stack it receives key, character, mouse movement, mouse button and mouse wheel input
-  in place of the game, except what the engine keeps for itself, which the header lists. It draws after the game's
-  view each frame through the renderer tables' 2D drawing.
-- The layer is pushed and popped as a menu is; the engine decides where input goes, and a layer claims input only by
-  being on the stack.
-- A layer that received the press of a key or mouse button receives its release, or a cancel when the window loses
-  the input focus or the layer leaves the top of the stack, so that no press is left held.
-- When it is pushed a layer says whether it uses the system's pointer, shown, with mouse positions on the screen, or
-  draws its own, with the system's pointer hidden; the engine applies that while the layer is on top and restores the
-  game's mouse mode when it leaves.
-- All calls are on the main thread.
 
 **Entity pose data** (`KP_HAVE_ENTITY_POSE_DATA`). A module supplies the pose of a model for an entity in place of the pose the renderer would
 compute from the entity's animation frames.
@@ -138,3 +124,41 @@ none while a game is paused, except the one rebuild a video change forces. It al
 `KP_SceneEntityCount`, `KP_SceneEntity` and `KP_SceneEntityHide` (read, change and hide the scene's entries, with the
 info record `kpsceneentity_t` and `KPSCENEENTITY_INIT`, and `KP_SCENE_*` and `KP_SCENE_PART_*` for what an entry is),
 and `playernum` at the end of `kpframe_t` (in SceneAssembling, SceneAssembled and HudDrawing).
+
+Provisional: screen layers (`client/kpscreen.h`, `KP_HAVE_SCREEN_LAYERS`); the header adds to the agreed text: LayerDrawing
+is not called on the loading plaque's black frame, and does come while a cinematic plays (a game-mode layer's not while the
+console covers it); layers under KP_LAYER_OVER layers are drawn while they are not on top; the
+own-pointer mode also gives the pointer's positions and holds the pointer inside the window, and the pointer is shown and
+released whenever the window is not active; a mouse button pressed over the window is released to the layer when
+it goes up outside the window too; the stack holds 16 layers, the menus included, the registration table 16
+registrations of modules, and a push is refused (a line printed, 0 returned, nothing changed) for a full stack, flags or a
+pointer mode that are not defined, a layer pushed again as the other kind, and a handle not registered or removed
+meanwhile; the console key takes every layer that takes input off the stack, and so do the chat commands (messagemode,
+messagemode2, togglechat) when a layer or a menu is on the stack, and upstream's menus when one starts a game, loads or
+saves one, joins or starts a server or opens the console (each layer gets LayerPopped); from the game the chat
+commands take no layer off and cancel no key, and a key the layer holds gets its release; a disconnect takes
+every layer off (not one pushed while already disconnected, until the next disconnect); KeyCancelled also comes when the
+engine lets every key go (the window losing the input focus, the console), and the cancel for a key a KeyPressed call
+pushes a layer that takes input over arrives inside that call, whether it returns 1 or 0 (a game-mode layer's push of a
+game-mode layer cancels nothing); KeyPressed returns whether the layer
+takes the key, and a key it declines (or a NULL KeyPressed) behaves as with no layer: its binding runs, the engine's
+work for a key press happens, and a declined Escape opens the main menu over the layer; a layer pushed while a key is
+held does not see that key's press but gets its auto-repeats (repeat above 0) and, if it got one, the release (not when a
+game-mode layer below it holds the key: that layer gets them); a layer
+that the engine removes after its module's Shutdown call has its held keys let go without KeyCancelled (no call is made
+after Shutdown); with in_script set no key and no mouse motion reaches a layer, and its pointer mode is not applied (typed
+characters still arrive; held keys are cancelled by the usual events); a layer pushed with KP_LAYER_GAME (game mode) is
+asked for the keys it accepts while the game has them and the client is active (during a demo's playback too, except the
+mouse wheel, which controls the demo first), stays below every layer that takes input and is always drawn, is asked
+after the game-mode layers above it that declined the key (the one that takes a key holds it, with its auto-repeats and
+release, until it leaves the stack or a layer that takes input is pushed), and leaves
+the mouse, the characters and the pause to the game. The header also offers `KP_ScreenLayerFlags`, the flags a layer is
+on the stack with (those of the push that put it there, or of its last push since; 0 while it is not on the stack). The
+structure `kpscreen_t` ends with two read-only members, `console_scale` and `chat_top_y`, for a module that places its
+own items by the console's text and the chat lines. A push can come from server text through the module's own command; a module pushes a layer meant for the
+player alone from a command that tests `Cmd_FromServer`, not from the value of a console variable.
+
+The extended renderer table gains `Draw2DQuads` and `DrawCharStyle` (`ref_gl/ref_ex.h`, appended after `FreeImages`,
+frozen from the release that carries them). `Draw2DQuads` clamps a picture to its own edges, or repeats it where s or t
+lies outside 0..1 with `R2D_REPEAT` (its own wrap mode is put back afterwards); a name of NULL ignores the flag, and a
+flag bit that is not defined draws nothing.

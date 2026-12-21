@@ -189,7 +189,11 @@ void Con_ToggleChat_f (void)
 		}
 	}
 	else
+	{
+		if (cls.key_dest == key_menu)
+			M_ForceMenuOff ();
 		cls.key_dest = key_console;
+	}
 	
 	Con_ClearNotify ();
 }
@@ -394,6 +398,8 @@ Con_MessageMode_f
 void Con_MessageMode_f (void)
 {
 	chat_team = false;
+	if (cls.key_dest == key_menu)
+		M_ForceMenuOff ();
 	cls.key_dest = key_message;
 }
 
@@ -405,6 +411,8 @@ Con_MessageMode2_f
 void Con_MessageMode2_f (void)
 {
 	chat_team = true;
+	if (cls.key_dest == key_menu)
+		M_ForceMenuOff ();
 	cls.key_dest = key_message;
 }
 
@@ -937,7 +945,9 @@ static int Con_WrapChat (const char *text, int len, int cols, chatrow_t *rows)
 	return n + 1;
 }
 
-static void Con_DrawChat (void)
+// lays the chat lines out and draws them when draw is set; returns the y in pixels of the top of the lowest rows
+// (where a new line would start while there are none)
+static int Con_LayoutChat (qboolean draw)
 {
 	char	text[CHAT_MAXTEXT + 1];
 	chatrow_t	rows[CHAT_MAXROWS];
@@ -946,8 +956,6 @@ static void Con_DrawChat (void)
 	int		j, i, r, x0, len, skip, nrows, cols, left, base;
 
 	notifytime = con_notifytime->value * 1000;
-	if (notifytime <= 0)
-		return;
 	left = (int)cl_chatlines->value;
 
 	k = viddef.height * (1.0f/960);			// pixels to a unit of the virtual screen
@@ -961,7 +969,7 @@ static void Con_DrawChat (void)
 	}
 	base = (int)(vh * 31 / 40);				// the bottom of the lowest row, 0.775 of the way down
 
-	for (j = con.current ; j >= 0 && j > con.current - con.totallines && left > 0 ; j--)	// newest first
+	for (j = con.current ; notifytime > 0 && j >= 0 && j > con.current - con.totallines && left > 0 ; j--)	// newest first
 	{
 		if (CON_TIME (j) == 0)
 			continue;
@@ -979,7 +987,7 @@ static void Con_DrawChat (void)
 		alpha = (alpha > 1 ? 1 : alpha) * 0.75f;
 
 		base -= CHAT_ROW * nrows;
-		for (r = 0 ; r < nrows ; r++)
+		for (r = 0 ; draw && r < nrows ; r++)
 		{
 			x0 = r ? 2 * CHAT_ADVANCE : CHAT_ADVANCE;
 			for (i = 0 ; i < rows[r].len ; i++)
@@ -988,32 +996,26 @@ static void Con_DrawChat (void)
 		}
 		left -= nrows;
 	}
+	return (int)(k * base);
 }
 
-/*
-================
-Con_DrawClassicChat
+static void Con_DrawChat (void)
+{
+	Con_LayoutChat (true);
+}
 
-The chat lines of the original game (hudsize -1): scaled by width / 640, word-wrapped at fixed columns, bottom anchored.
-================
-*/
-static void Con_DrawClassicChat (void)
+// the number of wrapped rows of the chat lines that are still visible, and the line of the oldest of them
+static int Con_ClassicChatRows (int *first)
 {
 	char	*text;
-	int		x, i, j;
+	int		x, j;
 	int		time;
-	float	scale;
-	float	age, alpha1;
-	int		lim1, lim2;
-	int		lines = 0, first = 0, cnt, y;
+	float	scale = viddef.width * (1.0f/640);		// as kingpin.exe
+	int		lim1 = (int)(scale * 24.0), lim2 = (int)(scale * 30.0);
+	int		lines = 0, cnt;
 	int		maxlines = (int)cl_chatlines->value;
 
-	scale = viddef.width * (1.0f/640);		// as kingpin.exe
-
-	lim1 = (int)(scale * 24.0);
-	lim2 = (int)(scale * 30.0);
-
-	// count the wrapped lines of the chat lines that are still visible
+	*first = 0;
 	for (j = con.current ; j >= 0 && j > con.current - con.totallines && lines < maxlines ; j--)	// stops at the scrollback (the original walked to line 0)
 	{
 		if (j < 0)
@@ -1026,7 +1028,7 @@ static void Con_DrawClassicChat (void)
 			continue;
 		if ((unsigned char)text[0] < 0x80)
 			continue;
-		first = j;
+		*first = j;
 		lines++;
 		cnt = 0;
 		for (x = 0 ; x < con.linewidth ; x++)
@@ -1043,8 +1045,36 @@ static void Con_DrawClassicChat (void)
 			}
 		}
 	}
+	return lines;
+}
 
-	y = (int)(scale * 360.0f) - (int)(scale * 9.0) * lines;
+// the y of the top of the classic chat's lowest rows in pixels, and their number and the first line
+static int Con_ClassicChatTop (int *rows, int *first)
+{
+	float	scale = viddef.width * (1.0f/640);
+
+	*rows = Con_ClassicChatRows (first);
+	return (int)(scale * 360.0f) - (int)(scale * 9.0) * *rows;
+}
+
+/*
+================
+Con_DrawClassicChat
+
+The chat lines of the original game (hudsize -1): scaled by width / 640, word-wrapped at fixed columns, bottom anchored.
+================
+*/
+static void Con_DrawClassicChat (void)
+{
+	char	*text;
+	int		x, i;
+	int		time;
+	float	scale = viddef.width * (1.0f/640);		// as kingpin.exe
+	float	age, alpha1;
+	int		lim1 = (int)(scale * 24.0), lim2 = (int)(scale * 30.0);
+	int		lines, first, cnt, y;
+
+	y = Con_ClassicChatTop (&lines, &first);
 	if (lines > 0)
 	{
 		for (i = first ; i <= con.current ; i++)
@@ -1209,6 +1239,25 @@ void Con_DrawNotify (void)
 		SCR_AddDirtyPoint (0,0);
 		SCR_AddDirtyPoint (viddef.width-1, y);
 	}
+}
+
+/*
+================
+Con_ChatTopY
+
+The y, in pixels of the real screen, of the top of the chat lines: the top of the lowest rows of the chat as
+drawn now (the original game's layout with SCR_HudClassic), or where a new line would start when there are none.
+Returns 0, and leaves *y alone, when the chat is not drawn apart from the notify lines (cl_oldchat); else 1.
+================
+*/
+int Con_ChatTopY (int *y)
+{
+	int		rows, first;
+
+	if (cl_oldchat->value != 0)
+		return 0;
+	*y = SCR_HudClassic () ? Con_ClassicChatTop (&rows, &first) : Con_LayoutChat (false);
+	return 1;
 }
 
 /*

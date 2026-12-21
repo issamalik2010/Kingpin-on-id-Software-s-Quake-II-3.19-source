@@ -1040,6 +1040,66 @@ def impulse_bind() -> Scene:
     return s
 
 
+@scene
+def key_event_pins() -> Scene:
+    """What the key handler does to a key with no screen layer pushed: an unbound mouse button names itself once, an
+    arrow key reaches the game as a command when cl_sendarrows is set, a held key's auto-repeat is dropped in the game
+    (a binding runs once), and Escape opens the menu without running its +/- binding or counting as a key held down."""
+    s = new(key_event_pins, frames=300)
+    s.sv(0, "cmdlog", 1)
+    s.cl(30, "set cl_sendarrows 1")
+    s.cl(31, "set f7n 0")
+    s.cl(32, 'alias f7step "set f7n 1; alias f7step f7two"')
+    s.cl(33, 'alias f7two "set f7n 2"')
+    s.cl(34, "bind f7 f7step")
+    s.cl(35, "set pinrun 0")
+    s.cl(36, 'alias +pin "set pinrun 1"')
+    s.cl(37, 'alias -pin "set pinrun 2"')
+    s.cl(38, 'bind escape "+pin"')
+    s.cl(140, "host_key aux1")
+    s.cl(141, "host_key r_arrow")
+    s.cl(150, "host_keydown f7")
+    s.cl(151, "host_keydown f7")
+    s.cl(152, "host_keyup f7")
+    s.cl(160, "f7n")
+    s.cl(170, "host_anykey none")
+    s.cl(171, "host_keydown w")
+    s.cl(172, "host_anykey w")
+    s.cl(173, "host_key esc")
+    s.cl(174, "host_menu")
+    s.cl(175, "host_anykey menu")
+    s.cl(176, "host_key esc")
+    s.cl(177, "host_menu")
+    # closing the menu lets every key go (Key_ClearStates), the held w too, so the count is 0 here
+    s.cl(178, "host_anykey closed")
+    s.cl(179, "host_keyup w")
+    s.cl(180, "host_anykey up")
+    s.cl(190, "pinrun")
+    s.prints += [
+        "AUX1 is unbound, hit F4 to set.",
+        'Unknown command "rightarrow"',
+        '"f7n" is "1"',
+        "host_anykey none 0",
+        "host_anykey w 1",
+        "host_anykey menu 1",
+        "host_anykey closed 0",
+        "host_anykey up 0",
+        "host_menu depth 1 keys menu",
+        "host_menu depth 0 keys game",
+        '"pinrun" is "0"',
+    ]
+    s.never += [
+        '"f7n" is "2"',
+        '"pinrun" is "1"',
+        '"pinrun" is "2"',
+        "host_anykey w 2",
+        "host_anykey menu 2",
+        "host_anykey closed 1",
+        "host_anykey up 1",
+    ]
+    return s
+
+
 # ---- the menus (keys through host_key; host_menu says how many are open) ----
 
 
@@ -1837,6 +1897,468 @@ def casings_pause() -> Scene:
             "hitch steps dropped 0", "hitch steps dropped 405"
         ),
     ]
+    return s
+
+
+# ---- the screen layers (client/kpscreen.c; host_layer: host/screenlayers.c) ----
+
+
+def layer_line(calls: str, draws: tuple[int, int], top: str, depth: int, pointer: int) -> str:
+    """host_layer's summary of an interval: the calls the layers a and b got, how many times each drew, the layer on
+    top (- for neither), the stack's depth (the menus included) and the top's pointer mode (0 the game's, 1 the
+    system's, 2 the layer's own); the last screen drawn was 640 by 480 at scale 1"""
+    return (
+        f"host_layer [{calls} ] draws {draws[0]} {draws[1]} top {top} depth {depth} pointer {pointer} "
+        "screen 640x480 scale 1"
+    )
+
+
+@scene
+def screen_layers_key_event() -> Scene:
+    """The input log's events of a screen layer: the console command's push of a layer is an input.layer event; a
+    letter typed while the layer has the keys is an input.key event that does not name it (key=char); the layer declines
+    Escape, and the press's event names the key, the layer asked and its answer, the main menu opened over the layer and
+    the stack after; the release goes to no layer."""
+    s = new(screen_layers_key_event, frames=200)
+    con(
+        s,
+        140,
+        "host_layer add",
+        "host_layer push a system",
+        "host_lastevent input.layer",
+        "host_keydown a",
+        "host_lastevent input.key",
+        "host_keyup a",
+        "host_layer decline esc",
+        "host_keydown esc",
+        "host_lastevent input.key",
+        "host_keyup esc",
+        "host_lastevent input.key",
+    )
+    s.prints += [
+        (
+            "host_lastevent input.layer call=push handle=1 flags=system result=1 dest=game stack=none "
+            "steps=+layer#1:system dest_after=menu stack_after=layer#1:system"
+        ),
+        (
+            "host_lastevent input.key key=char down=1 repeat=0 route=layer dest=menu stack=layer#1:system "
+            "steps=layer#1:system/took"
+        ),
+        (
+            "host_lastevent input.key key=ESC down=1 repeat=0 route=escape.mainmenu dest=menu stack=layer#1:system "
+            "steps=layer#1:system/declined,+main#3 stack_after=main#3,layer#1:system"
+        ),
+        "host_lastevent input.key key=ESC down=0 route=escape.release dest=menu stack=main#3,layer#1:system",
+    ]
+    return s
+
+
+@scene
+def screen_layers() -> Scene:
+    """Two layers registered by host_layer, a and b, on the menu stack in a game. The top layer gets the keys, the
+    typed characters and the mouse, and draws; a key it holds is cancelled when another layer is pushed over it and
+    its release goes to nobody; F5 goes to the layer on top and runs no binding; Escape pops b, which pops itself on
+    it, and a is on top again. The main menu pushed over a pauses the game, F5 runs its binding there, and Escape
+    brings a back and the game on; b pushed over a (a drawn too) gets the keys alone, and a draws alone again once b
+    is popped; the console clears the stack. A removed layer leaves without LayerPopped; a key held when the focus
+    goes is cancelled; a layer removed cannot be pushed; the disconnect clears the stack."""
+    s = new(screen_layers, frames=260)
+    s.cl(30, 'bind F5 "set f5ran 1"')
+    s.cl(31, "set f5ran 0")
+    s.cl(140, "host_layer add")
+    con(
+        s,
+        150,
+        "host_layer push a system",
+        "host_menu",
+        "host_key k",
+        "host_char hi",
+        "host_layer mouse 4 -2 100 50",
+        "host_keydown x",
+        "host_layer push b own",
+        "host_keyup x",
+        "host_layer mouse 3 1 40 20",
+        "host_key f5",
+        "f5ran",
+        "host_key esc",
+        "host_layer",
+    )
+    con(
+        s,
+        170,
+        "menu_main",
+        "host_menu",
+        "host_key k",
+        "host_key f5",
+        "f5ran",
+        "host_key esc",
+        "paused",
+        "host_menu",
+        "host_layer",
+    )
+    con(
+        s,
+        180,
+        "host_layer push b system over",
+        "host_layer",
+        "host_key k",
+        "host_layer",
+        "host_layer pop b",
+        "host_layer",
+    )
+    con(
+        s,
+        190,
+        "toggleconsole",
+        "host_menu",
+        "toggleconsole",
+        "host_layer push a own",
+        "host_layer remove a",
+        "host_menu",
+        "host_layer push b system",
+        "host_keydown y",
+        "host_layer focus",
+        "host_keyup y",
+        "host_layer pop b",
+        "host_layer push a system",
+        "host_layer push b system",
+        "disconnect",
+        "host_menu",
+        "host_layer",
+    )
+    s.prints += [
+        "host_menu depth 1 keys menu",
+        '"f5ran" is "0"',  # F5 went to b
+        # a draws until b is pushed and again once b is popped
+        layer_line(
+            " a:press k a:release k a:char h a:char i a:mouse 4,-2,100,50 a:press x a:cancel x b:mouse 3,1,40,20"
+            " b:press F5 b:release F5 b:press ESC b:cancel ESC b:popped",
+            (7, 5),
+            "a",
+            1,
+            1,
+        ),
+        "host_menu depth 2 keys menu",
+        '"f5ran" is "1"',  # F5 ran its binding under the main menu
+        '"paused" is "0"',
+        layer_line("", (11, 0), "a", 1, 1),  # a draws, except while the main menu is over it
+        # b over a: both draw in each frame, a in its frames until b is pushed and in the push's own
+        layer_line("", (3, 1), "b", 2, 1),
+        layer_line(" b:press k b:release k", (2, 2), "b", 2, 1),
+        layer_line(" b:popped", (2, 1), "a", 1, 1),  # b is popped before its frame's draw
+        "host_menu depth 0 keys console",
+        "host_menu depth 0 keys game",
+        # a draws until the console, and once more in its frame before it is removed; b until it is popped, and
+        # again in the frame before the disconnect
+        layer_line(" a:popped b:press y b:cancel y b:popped refused b:popped", (6, 5), "-", 0, 0),
+    ]
+    return s
+
+
+@scene
+def screen_layers_keys() -> Scene:
+    """A module's layer on top takes or declines keys. A key it takes reaches no binding and none of the engine's extras
+    (an arrow command, the unbound line) and is not counted for BUTTON_ANY. A key it declines behaves as with no layer:
+    its binding runs, the arrow command and the extras happen, its auto-repeat is dropped, it is counted, and the layer
+    gets no release; a declined Escape opens the main menu over the layer, and the next Escape closes it."""
+    s = new(screen_layers_keys, frames=300)
+    s.cl(30, "set cl_sendarrows 1")
+    s.cl(31, "set f6ran 0")
+    s.cl(32, 'bind F6 "set f6ran 1"')
+    s.cl(33, "set f7n 0")
+    s.cl(34, 'alias f7step "set f7n 1; alias f7step f7two"')
+    s.cl(35, 'alias f7two "set f7n 2"')
+    s.cl(36, "bind f7 f7step")
+    con(
+        s,
+        140,
+        "host_layer add",
+        "host_layer push a system",
+        "host_layer",
+        # taken: no arrow command, no unbound line
+        "host_key l_arrow",
+        "host_key aux2",
+        "host_layer",
+        # declined F6: its binding runs; the layer sees the press and no release
+        "host_layer decline f6",
+        "host_key f6",
+        "f6ran",
+        "host_layer",
+        # declined up arrow: the arrow command is sent
+        "host_layer decline u_arrow",
+        "host_key u_arrow",
+        "host_layer",
+        # declined F7: the binding runs once, the repeat is dropped
+        "host_layer decline f7",
+        "host_keydown f7",
+        "host_keydown f7",
+        "host_keyup f7",
+        "f7n",
+        "host_layer",
+        # declined Escape: the main menu opens over the layer, and Escape closes it
+        "host_layer decline esc",
+        "host_key esc",
+        "host_menu",
+        "host_key esc",
+        "host_menu",
+        "host_layer",
+        # BUTTON_ANY: two taken keys are not counted, a declined one is
+        "host_layer decline f6",
+        "host_keydown x",
+        "host_keydown y",
+        "host_anykey taken",
+        "host_keyup x",
+        "host_keyup y",
+        "host_keydown f6",
+        "host_anykey declined",
+        "host_keyup f6",
+        "host_anykey released",
+    )
+    s.prints += [
+        layer_line("", (1, 0), "a", 1, 1),
+        # taken: the layer sees the presses and releases, and nothing else does
+        layer_line(" a:press L_ARROW a:release L_ARROW a:press AUX2 a:release AUX2", (3, 0), "a", 1, 1),
+        # declined: the binding runs and the layer holds nothing, so no release
+        '"f6ran" is "1"',
+        layer_line(" a:press F6", (4, 0), "a", 1, 1),
+        layer_line(" a:press U_ARROW", (3, 0), "a", 1, 1),
+        'Unknown command "uparrow"',
+        '"f7n" is "1"',
+        layer_line(" a:press F7 a:press F7.1", (6, 0), "a", 1, 1),
+        "host_menu depth 2 keys menu",
+        "host_menu depth 1 keys menu",
+        layer_line(" a:press ESC", (4, 0), "a", 1, 1),
+        "host_anykey taken 0",
+        "host_anykey declined 1",
+        "host_anykey released 0",
+    ]
+    s.never += [
+        'Unknown command "leftarrow"',
+        "AUX2 is unbound",
+        '"f7n" is "2"',
+        "host_anykey taken 1",
+        "host_anykey declined 2",
+        "host_anykey released 1",
+    ]
+    return s
+
+
+def cinematic_file(frames: int) -> bytes:
+    """a cinematic of 8 by 8 pixels with no sound: the header, a counts table that gives every pixel one bit (the
+    values 0 and 1), then FRAMES frames (the first with a grey palette) and the end marker"""
+    out = struct.pack("<5i", 8, 8, 0, 0, 0) + bytes([1, 1] + [0] * 254) * 256
+    for i in range(frames):
+        pixels = struct.pack("<I", 64) + bytes([0x0F << (i % 2) * 4] * 8)
+        palette = bytes(c for g in range(256) for c in (g, g, g)) if i == 0 else b""
+        out += struct.pack("<i", 1 if i == 0 else 0) + palette + struct.pack("<i", len(pixels)) + pixels
+    return out + struct.pack("<i", 2)
+
+
+@scene
+def screen_layers_cinematic() -> Scene:
+    """A cinematic plays and a layer is pushed over it: the cinematic goes on (its frame number goes up) while the layer
+    is on top and draws, and it goes on after the layer is popped. The main menu pauses it, and so does the console."""
+    s = new(screen_layers_cinematic, frames=420)
+    s.home_files["video/gen.cin"] = cinematic_file(200)
+    s.sv(12, "changemap", "gen.cin")
+    s.cl(100, "host_layer add")
+    con(s, 150, "host_layer cinematic", "host_layer push a system", "host_layer")
+    con(s, 200, "host_layer cinematic", "host_layer", "host_layer pop a", "host_layer")
+    con(s, 250, "host_layer cinematic", "menu_main", "host_layer")
+    con(s, 300, "host_layer cinematic", "toggleconsole")
+    con(s, 350, "host_layer cinematic", "toggleconsole")
+    con(s, 400, "host_layer cinematic")
+    # the frame number goes up from 6 to 13 under the layer (drawn in each of the 49 frames) and to 20 after it; it
+    # stays at 20 under the main menu and the console, then goes on
+    s.prints += [
+        "host_layer cinematic playing frame 6",
+        "host_layer cinematic playing frame 13",
+        "host_layer [ ] draws 49 0 top a depth 1 pointer 1 screen 640x480 scale 1",
+        "host_layer cinematic playing frame 20",
+        "host_layer cinematic playing frame 26",
+    ]
+    s.never += ["host_layer cinematic off"]
+    return s
+
+
+@scene
+def screen_layers_game() -> Scene:
+    """A module's layer pushed in game mode (KP_LAYER_GAME) while the game has the keys. The keys go to it first and the
+    mouse, the characters and the pause stay the game's. A key it takes reaches no binding and no arrow command; a key
+    it declines runs its binding; a declined Escape does what the game does, which opens the main menu over the layer.
+    A layer that takes input pushed over it gets the keys, and the game has them again once it is popped. The console
+    and the disconnect: the console leaves the layer, the disconnect removes it."""
+    s = new(screen_layers_game, frames=300)
+    s.cl(30, "set cl_sendarrows 1")
+    s.cl(31, "set f6ran 0")
+    s.cl(32, 'bind F6 "set f6ran 1"')
+    con(
+        s,
+        140,
+        "host_layer add",
+        "host_layer push a game",
+        "host_keydest",
+        "paused",
+        # taken: no arrow command; the mouse and the characters are the game's
+        "host_key d_arrow",
+        "host_layer mouse 4 -2 100 50",
+        "host_char hi",
+        "host_layer",
+        # declined F6: its binding runs; the layer sees the press and no release
+        "host_layer decline f6",
+        "host_key f6",
+        "f6ran",
+        "host_layer",
+        # a layer that takes input over it: it gets the keys, and the game again when it is popped
+        "host_layer decline none",
+        "host_layer push b system",
+        "host_menu",
+        "host_key k",
+        "host_layer",
+        "host_layer pop b",
+        "host_menu",
+        "host_layer",
+        # the console leaves the layer on the stack
+        "toggleconsole",
+        "host_menu",
+        "toggleconsole",
+        "host_menu",
+        # declined Escape: the main menu opens over the layer, and Escape closes it
+        "host_layer decline esc",
+        "host_key esc",
+        "host_menu",
+        "host_key esc",
+        "host_menu",
+        "host_layer",
+        # the disconnect removes every layer
+        "disconnect",
+        "host_menu",
+        "host_layer",
+    )
+    s.prints += [
+        "host_keydest game",
+        '"paused" is "0"',
+        # taken: the layer sees the press and the release; it sees no mouse and no character
+        layer_line(" a:press D_ARROW a:release D_ARROW", (6, 0), "a", 1, 0),
+        '"f6ran" is "1"',
+        layer_line(" a:press F6", (4, 0), "a", 1, 0),
+        # b over a: the keys go to b, a draws as well, and the game has the keys again once b is popped
+        "host_menu depth 2 keys menu",
+        layer_line(" b:press k b:release k", (5, 3), "b", 2, 1),
+        "host_menu depth 1 keys game",
+        layer_line(" b:popped", (3, 1), "a", 1, 0),
+        "host_menu depth 1 keys console",
+        "host_menu depth 2 keys menu",
+        layer_line(" a:press ESC", (10, 0), "a", 1, 0),
+        "host_menu depth 0 keys game",
+        layer_line(" a:popped", (1, 0), "-", 0, 0),
+    ]
+    s.never += ['Unknown command "downarrow"', "a:mouse", "a:char", "b:mouse"]
+    return s
+
+
+@scene
+def screen_layers_game_band() -> Scene:
+    """Two game-mode layers, a under b, and a key that b declines: the key is offered to a, which takes it and holds it,
+    and the binding does not run. A game-mode layer pushed or popped cancels no key, the release goes to the layer that
+    took the press, and a layer that leaves the stack gets its key cancelled. When both decline, the binding runs."""
+    s = new(screen_layers_game_band, frames=300)
+    s.cl(31, "set f6ran 0")
+    s.cl(32, 'bind F6 "set f6ran 1"')
+    con(
+        s,
+        140,
+        "host_layer add",
+        "host_layer push a game",
+        "host_layer push b game",
+        "host_layer decline f6 b",
+        # b declines, a takes the press and its release: F6's binding does not run
+        "host_key f6",
+        "f6ran",
+        "host_layer",
+        # a holds F6 while b is popped and pushed again: nothing is cancelled, and a gets the release
+        "host_layer pop b",
+        "host_keydown f6",
+        "host_layer push b game",
+        "host_keyup f6",
+        "host_layer",
+        # both decline: the binding runs, and nobody holds the key
+        "host_layer decline f6",
+        "host_key f6",
+        "f6ran",
+        "host_layer",
+        # a holds F6 and leaves the stack: its key is cancelled before it is popped, and the release goes to nobody
+        "host_layer decline none",
+        "host_layer decline f6 b",
+        "host_keydown f6",
+        "host_layer pop a",
+        "host_keyup f6",
+        "host_layer",
+    )
+    s.prints += [
+        '"f6ran" is "0"',
+        layer_line(" b:press F6 a:press F6 a:release F6", (5, 4), "b", 2, 0),
+        layer_line(" b:popped a:press F6 a:release F6", (5, 3), "b", 2, 0),
+        '"f6ran" is "1"',
+        layer_line(" b:press F6 a:press F6", (4, 4), "b", 2, 0),
+        layer_line(" b:press F6 a:press F6 a:cancel F6 a:popped", (4, 6), "b", 1, 0),
+    ]
+    s.never += ["b:release", "b:cancel"]
+    return s
+
+
+@scene
+def screen_layers_game_cinematic() -> Scene:
+    """A cinematic plays and a layer is pushed over it in game mode: the cinematic goes on (its frame number goes up)
+    while the layer is on the stack and draws over it, as a layer that takes input does not pause it either. A menu
+    over the layer pauses it, and it goes on when the menu is closed."""
+    s = new(screen_layers_game_cinematic, frames=420)
+    s.home_files["video/gen.cin"] = cinematic_file(200)
+    s.sv(12, "changemap", "gen.cin")
+    s.cl(100, "host_layer add")
+    con(s, 150, "host_layer cinematic", "host_layer push a game", "host_layer")
+    con(s, 200, "host_layer cinematic", "host_layer")
+    con(s, 250, "host_layer cinematic", "menu_main", "host_layer")
+    con(s, 300, "host_layer cinematic", "host_key esc", "host_menu")
+    con(s, 350, "host_layer cinematic", "host_layer")
+    con(s, 400, "host_layer cinematic")
+    # the frame number goes up from 6 to 13 under the layer (drawn in each of the 49 frames) and to 20 by the main menu,
+    # stays at 20 under the menu, and goes on after the menu is closed
+    s.prints += [
+        "host_layer cinematic playing frame 6",
+        "host_layer cinematic playing frame 13",
+        "host_layer [ ] draws 49 0 top a depth 1 pointer 0 screen 640x480 scale 1",
+        "host_layer cinematic playing frame 20",
+        "host_menu depth 1 keys game",
+        "host_layer cinematic playing frame 26",
+        "host_layer cinematic playing frame 33",
+    ]
+    s.never += ["host_layer cinematic off"]
+    return s
+
+
+@scene
+def screen_layers_escape_release() -> Scene:
+    """A game-mode layer takes Escape and keeps it held, and messagemode (a server's text may run it) moves the keys to
+    the chat prompt before Escape is released: the release still reaches the layer, whatever key_dest is by then."""
+    s = new(screen_layers_escape_release, frames=240)
+    con(
+        s,
+        140,
+        "host_layer add",
+        "host_layer push a game",
+        "host_layer keep esc",
+        "host_keydown esc",
+        "messagemode",
+        "host_keydest",
+        "host_keyup esc",
+        "host_layer",
+    )
+    s.prints += [
+        "host_keydest message",
+        layer_line(" a:press ESC a:release ESC", (6, 0), "a", 1, 0),
+    ]
+    s.never += ["a:cancel ESC", "host_menu depth 1"]
     return s
 
 
