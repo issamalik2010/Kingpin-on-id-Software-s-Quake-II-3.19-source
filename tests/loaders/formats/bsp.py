@@ -19,7 +19,7 @@ widen (nodes, leafs, faces, edges, brush sides, leaf faces and leaf brushes), an
 import hashlib
 import math
 import struct
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any, TypeVar
 
@@ -33,6 +33,7 @@ QBSP_IDENT = b"QBSP"
 VERSION = 38
 HEADER_LUMPS = 19
 HEADER_SIZE = 8 + HEADER_LUMPS * 8
+BSPX_NAMELEN = 24  # the name of a BSPX directory entry, zero-padded
 
 (
     LUMP_ENTITIES,
@@ -90,8 +91,7 @@ SURF_NOLIGHTMAP = SURF_SKY | SURF_WARP  # the renderer's: faces without a lightm
 MAXLIGHTMAPS = 4
 STYLE_NONE = 255
 
-# the limits of qcommon/qfiles.h the renderer checks, and its lightmap page (a lightmap of w by h luxels fits a page
-# when 0 < w < BLOCK_WIDTH and 0 < h <= BLOCK_HEIGHT)
+# the limits of qcommon/qfiles.h the renderer checks
 MAX_MAP_MODELS, MAX_MAP_TEXINFO, MAX_MAP_AREAS = 1024, 8192, 256
 MAX_MAP_PLANES = MAX_MAP_NODES = MAX_MAP_LEAFS = MAX_MAP_VERTS = MAX_MAP_FACES = MAX_MAP_LEAFFACES = 65536
 MAX_MAP_EDGES, MAX_MAP_SURFEDGES = 128000, 256000
@@ -99,13 +99,17 @@ MAX_MAP_LIGHTING, MAX_MAP_VISIBILITY = 0x200000, 0x100000
 # the collision map loader's (qfiles.h; it also needs room for the box hull's nodes, brushes, sides, planes and leaf)
 MAX_MAP_BRUSHES, MAX_MAP_BRUSHSIDES, MAX_MAP_LEAFBRUSHES = 8192, 65536, 65536
 MAX_MAP_AREAPORTALS, MAX_MAP_ENTSTRING = 1024, 0x40000
+# the original game's lightmap page (a lightmap of w by h luxels fits it when 0 < w < BLOCK_WIDTH and 0 < h <=
+# BLOCK_HEIGHT) and its light block (34 * 34 * 3 floats, 16 bytes a luxel); the renderer sizes both from the map, and
+# the network test (BSP_LightmapsFitOriginal) keeps these numbers
 BLOCK_WIDTH = BLOCK_HEIGHT = 128
-# R_BuildLightMap refuses a lightmap of more luxels than its buffer holds (34 * 34 * 3 floats, 16 bytes a luxel)
 MAX_LIGHTMAP_LUXELS = 34 * 34 * 3 * 4 >> 4
+# the largest texture of the test's OpenGL (GL_MAX_TEXTURE_SIZE, tests/loaders/refgl.c): the renderer refuses a lightmap
+# of that many luxels wide or of more tall
+MAX_DRIVER_TEXTURE = 4096
 MAX_NODE_DEPTH = 2048  # the most ancestors a node has
 
-# the renderer's surface extents (CalcSurfaceExtents): start values, and the range a coordinate must be inside
-EXTENT_MIN_START, EXTENT_MAX_START = 999999.0, -99999.0
+# the renderer's surface extents (CalcSurfaceExtents): the range a coordinate must be inside
 MAX_SURFACE_COORD = 100000000.0
 
 # gl_test_specular 1: the textures (matched anywhere in the name) that get the specular flag
@@ -364,7 +368,8 @@ class Bsp:
     as raw bytes instead (raw: by lump number; parse() puts there a lump whose length is not a whole number of
     records), and the layout build() uses by default (parse() keeps the file's). records: the record set of the seven
     lumps that widen ("IBSP" or "QBSP"), apart from the ident so that a damaged map can carry any ident over any
-    records"""
+    records. bspx: the lumps of a BSPX directory that build() writes after the last lump, as (name, data) (None: no
+    directory; parse() keeps one in the layout's trailing bytes)"""
 
     ident: bytes = IDENT
     version: int = VERSION
@@ -390,6 +395,7 @@ class Bsp:
     raw: dict[int, bytes] = field(default_factory=dict)
     layout: Layout = field(default_factory=Layout)
     records: str = "IBSP"
+    bspx: list[tuple[bytes, bytes]] | None = None
 
     def lump_bytes(self, lump: int) -> bytes:
         """a lump's contents as the file holds them"""
@@ -414,8 +420,15 @@ class Bsp:
         filelen: Mapping[int, int] | None = None,
     ) -> bytes:
         """the file: the lumps placed by the layout (this map's own by default), then the header, with the offsets and
-        lengths given here written over the ones the layout gives (a damaged header from a valid map)"""
+        lengths given here written over the ones the layout gives (a damaged header from a valid map); then the BSPX
+        directory, if the map has one (FormatError for a layout with trailing bytes, where the directory would be)"""
         body, entries = place(HEADER_SIZE, [self.lump_bytes(i) for i in range(HEADER_LUMPS)], layout or self.layout)
+        if self.bspx is not None:
+            end = max([HEADER_SIZE] + [ofs + length for ofs, length in entries])
+            if len(body) != end:
+                msg = "the layout has bytes after the lumps, where the BSPX directory goes"
+                raise FormatError(msg)
+            body += bspx_directory(end, self.bspx)
         lumps = [Lump(ofs, length) for ofs, length in entries]
         for i, ofs in (fileofs or {}).items():
             lumps[i].fileofs = ofs
@@ -449,18 +462,24 @@ class Bsp:
         """the renderer's (texturemins, extents) of a face on each texture axis, computed in C float arithmetic as it
         does; an axis it gives no extents (no edges, a coordinate that is not a number or out of range) is (0, -1)"""
         vecs = self.texinfo[self.faces[face].texinfo].vecs
-        lo = [EXTENT_MIN_START, EXTENT_MIN_START]
-        hi = [EXTENT_MAX_START, EXTENT_MAX_START]
-        for p in self.face_vertices(face):
+        lo: list[float] = []
+        hi: list[float] = []
+        bad = [False, False]
+        for i, p in enumerate(self.face_vertices(face)):
             for j in range(2):
                 val = f32(
                     f32(f32(f32(p[0] * vecs[j][0]) + f32(p[1] * vecs[j][1])) + f32(p[2] * vecs[j][2])) + vecs[j][3]
                 )
-                lo[j] = min(lo[j], val)
-                hi[j] = max(hi[j], val)
+                bad[j] = bad[j] or not (-MAX_SURFACE_COORD < val < MAX_SURFACE_COORD)
+                if i == 0:
+                    lo.append(val)
+                    hi.append(val)
+                else:
+                    lo[j] = min(lo[j], val)
+                    hi[j] = max(hi[j], val)
         axes = []
         for j in range(2):
-            if not (lo[j] > -MAX_SURFACE_COORD and hi[j] < MAX_SURFACE_COORD and lo[j] <= hi[j]):
+            if not lo or bad[j]:
                 axes.append((0, -1))
                 continue
             bmin, bmax = math.floor(f32(lo[j] / 16)), math.ceil(f32(hi[j] / 16))
@@ -791,6 +810,36 @@ def pack_lighting(b: Bsp, faces: list[int] | None = None, *, spare: int = 0) -> 
     b.lighting = bytes([128]) * (at + spare)
 
 
+def fill(b: Bsp, lump: int, count: int, record: object = None) -> None:
+    """the lump of `count` records (a lump of numbers: numbers): its own, then copies of `record` (by default its last
+    one), the same object each time, so that it is built once: a lump of more than 65,535 records, which the indexes of
+    the QBSP layout reach, costs one record's build. FormatError for a lump of bytes, a lump kept raw, or a count below
+    the records it has"""
+    name = LUMP_NAMES[lump]
+    items = getattr(b, name)
+    if RECORDS[b.records][lump] is None or lump in b.raw or count < len(items):
+        msg = f"lump {name} cannot be filled to {count} records"
+        raise FormatError(msg)
+    extra = items[-1] if record is None else record
+    setattr(b, name, items + [extra] * (count - len(items)))
+
+
+def bspx_directory(end: int, lumps: Sequence[tuple[bytes, bytes]]) -> bytes:
+    """what a file whose lumps end at offset `end` has after them to hold a BSPX directory of these (name, data) lumps:
+    zero bytes up to a multiple of 4, the four bytes BSPX, the count, an entry for each lump (its name zero-padded to
+    BSPX_NAMELEN bytes, its offset, its length), then the lumps' data, each from a multiple of 4"""
+    start = end + -end % 4
+    at = start + 8 + (BSPX_NAMELEN + 8) * len(lumps)
+    entries, data = b"", b""
+    for name, blob in lumps:
+        if len(name) > BSPX_NAMELEN:
+            msg = f"BSPX lump name {name!r} is longer than {BSPX_NAMELEN} bytes"
+            raise FormatError(msg)
+        entries += name.ljust(BSPX_NAMELEN, b"\0") + struct.pack("<ii", at + len(data), len(blob))
+        data += blob + bytes(-len(blob) % 4)
+    return bytes(start - end) + b"BSPX" + struct.pack("<i", len(lumps)) + entries + data
+
+
 def visibility(clusters: int, *, data: bytes = b"\xff", offsets: list[tuple[int, int]] | None = None) -> bytes:
     """a visibility lump of `clusters` clusters: the count, a pair of offsets for each (all the start of `data`, which
     follows the table, unless `offsets` says), then the data"""
@@ -911,10 +960,13 @@ def _start_twin(b: Bsp, into: str) -> Bsp:
 def widen(b: Bsp) -> Bsp:
     """an IBSP map as the QBSP map layout: the same values in the seven wider lumps, the other twelve as they are, the
     header's ident QBSP and the file's layout (order, alignment, gaps, trailing bytes). FormatError for a widened lump
-    that is not whole records and for a layout with lumps that share bytes (neither can have a twin)"""
+    that is not whole records and for a layout with lumps that share bytes or a lump at an offset the wider lumps would
+    move (neither can have a twin; an empty lump at an offset inside the header, such as the (0, 0) of a lump a compiler
+    left out, stays where it is)"""
     c = _start_twin(b, "QBSP")
-    if b.layout.at:
-        msg = f"lumps {sorted(b.layout.at)} share bytes: the map has no QBSP twin"
+    shared = sorted(lump for lump, ofs in b.layout.at.items() if b.lump_bytes(lump) or ofs >= HEADER_SIZE)
+    if shared:
+        msg = f"lumps {shared} share bytes: the map has no QBSP twin"
         raise FormatError(msg)
     for lump, (_, qbsp) in RECORD_PAIRS.items():
         name = LUMP_NAMES[lump]

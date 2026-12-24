@@ -37,7 +37,11 @@ See the GNU General Public License for more details.
  *   - refdef_t fields past REFDEF_SIZE_RETAIL (gun_fov_y): only below refimport_t.refdef_size;
  *   - entity_t.anim (0x56, retail padding): only with REFEX_HOST_ENTITY_ANIM, and only as a handle into this frame's
  *     SetEntityAnims requests (a retail host never sends any, so the bytes are never used there);
- *   - entity_t.renderfx2 RF2_TRAIL_BEAM and RF2_TRAIL_FLARE (below): only with REFEX_HOST_TRAIL_FX.
+ *   - entity_t.renderfx2 RF2_TRAIL_BEAM and RF2_TRAIL_FLARE (below): only with REFEX_HOST_TRAIL_FX;
+ *   - refdef_t.areabytes, the length of areabits: only with REFEX_HOST_AREABYTES (on 64-bit it lies in the padding
+ *     after gun_fov_y, so it is not a size rule). Without the bit, or 0: the original 32 bytes, areas from 256 up drawn
+ *     as visible; above 0: that many bytes, areas past them drawn as visible; below 0: no area bits. With areabits NULL
+ *     the length is not read. A bit is read only when (area >> 3) < length.
  *
  * The renderer's arithmetic counts on the default masked floating-point exceptions (it tests and clamps infinite and NaN
  * results), so a host calls it with the x87 and SSE exceptions masked, as the engine does. A refdef_t with lightstyles
@@ -58,6 +62,7 @@ See the GNU General Public License for more details.
 #define REFEX_HOST_TRAIL_FX		0x00000002	// entity_t.renderfx2 may hold RF2_TRAIL_BEAM or RF2_TRAIL_FLARE (else ignore them)
 #define REFEX_HOST_SDL			0x00000004	// SDL3 is loaded in the process, its video is started before Init and the host pumps
 											// its events: create the window and GL context with SDL3
+#define REFEX_HOST_AREABYTES	0x00000008	// refdef_t.areabytes is the length of areabits (the rule above)
 
 /* entity_t.renderfx2 values the host makes for the railgun's trail; never in an entity_state_t. Both go with RF_BEAM and
    RF_TRANSLUCENT, so a renderer that does not know them draws a plain beam, and both are drawn in the additive beam pass.
@@ -251,10 +256,9 @@ _Static_assert (sizeof (void *) != 4 || REFDEF_SIZE_RETAIL == 0x80, "refdef_t re
 _Static_assert (sizeof (r2dvert_t) == 32, "r2dvert_t size");
 
 // the sizes of the structures the engine shares with the renderer and the game library, on 32-bit builds (those of
-// Kingpin 1.21) and on 64-bit ones. The engine and the renderer define them in their own copies of ref.h and
-// q_shared.h, and both include this file, so the copies cannot drift apart.
+// Kingpin 1.21) and on 64-bit ones
 ASSERT_SIZE_32_64 (entity_t, 236, 248);
-ASSERT_SIZE_32_64 (refdef_t, 132, 192);
+ASSERT_SIZE_32_64 (refdef_t, 136, 192);
 ASSERT_SIZE_32_64 (dlight_t, 44, 44);
 ASSERT_SIZE_32_64 (particle_t, 28, 28);
 ASSERT_SIZE_32_64 (lightpaint_t, 36, 36);
@@ -264,18 +268,24 @@ ASSERT_SIZE_32_64 (player_state_t, 768, 840);
 ASSERT_SIZE_32_64 (usercmd_t, 16, 16);
 ASSERT_SIZE_32_64 (cvar_t, 28, 48);
 
-// the sizes of the structures the engine shares with the renderer and the game library, on 32-bit builds (those of
-// Kingpin 1.21) and on 64-bit ones. The engine and the renderer define them in their own copies of ref.h and
-// q_shared.h, and both include this file, so the copies cannot drift apart.
-ASSERT_SIZE_32_64 (entity_t, 236, 248);
-ASSERT_SIZE_32_64 (refdef_t, 132, 192);
-ASSERT_SIZE_32_64 (dlight_t, 44, 44);
-ASSERT_SIZE_32_64 (particle_t, 28, 28);
-ASSERT_SIZE_32_64 (lightpaint_t, 36, 36);
-ASSERT_SIZE_32_64 (lightstyle_t, 16, 16);
-ASSERT_SIZE_32_64 (entity_state_t, 848, 928);
-ASSERT_SIZE_32_64 (player_state_t, 768, 840);
-ASSERT_SIZE_32_64 (usercmd_t, 16, 16);
-ASSERT_SIZE_32_64 (cvar_t, 28, 48);
+// where Kingpin 1.21 has the fields it adds to the Quake II data (ref.h)
+ASSERT_OFFSET_32_64 (entity_t, flags, 68, 80);
+ASSERT_OFFSET_32_64 (entity_t, renderfx2, 72, 84);
+ASSERT_OFFSET_32_64 (entity_t, invisible_objects, 76, 88);
+ASSERT_OFFSET_32_64 (entity_t, skinnum_parts, 77, 89);
+ASSERT_OFFSET_32_64 (entity_t, has_parts, 85, 97);
+ASSERT_OFFSET_32_64 (entity_t, anim, 86, 98);
+ASSERT_OFFSET_32_64 (entity_t, model_lighting, 88, 100);
+ASSERT_OFFSET_32_64 (entity_t, scale, 228, 240);
+ASSERT_OFFSET_32_64 (entity_t, drawn, 232, 244);
+ASSERT_OFFSET_32_64 (refdef_t, num_weather_particles, 104, 136);
+ASSERT_OFFSET_32_64 (refdef_t, num_flare_dlights, 112, 152);
+ASSERT_OFFSET_32_64 (refdef_t, num_lightpaints, 120, 168);
+ASSERT_OFFSET_32_64 (dlight_t, kp_ext, 28, 28);
+ASSERT_OFFSET_32_64 (particle_t, kp_type, 20, 20);
+ASSERT_OFFSET_32_64 (particle_t, kp_extra, 24, 24);
+ASSERT_OFFSET_32_64 (lightpaint_t, origin, 4, 4);
+ASSERT_OFFSET_32_64 (lightpaint_t, radius, 16, 16);
+ASSERT_OFFSET_32_64 (lightpaint_t, kp_param, 20, 20);
 
 #endif	// REF_EX_H

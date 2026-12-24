@@ -47,7 +47,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #endif
 #include <math.h>
 
+#define KPLOG_REF		// the renderer logs through its own table (qcommon/kplog.h)
 #include "ref.h"
+#include "../qcommon/qfiles.h"
+#include "../qcommon/q_shsys.h"
+
+// defined in the renderer
+_Noreturn void	Sys_Error (char *error, ...) KP_PRINTF (1, 2);
+double	Sys_Seconds (void);		// the same clock in seconds, at the performance counter's resolution
+float	frand (void);				// 0 to 1
 
 
 #include "qgl.h"
@@ -125,11 +133,16 @@ typedef struct image_s
 	qboolean	pending;				// r_async: the file is being loaded on the loader thread; texnum is the missing-texture picture's, width and height are the file's
 } image_t;
 
-#define	TEXNUM_LIGHTMAPS	1024
 #define	TEXNUM_SCRAPS		1152
 #define	TEXNUM_IMAGES		1153
 
 #define		MAX_GLTEXTURES	1024
+
+// lightmap page n is TEXNUM_LIGHTMAPS + n, and the world shader's style slot k of page n TEXNUM_STYLEPAGES + n * 4 + k.
+// A map has no more pages than faces, and the faces' count stays under INT_MAX / sizeof (msurface_t) (under 2^25),
+// so the pages' names end below TEXNUM_STYLEPAGES and the slots' below 0x20000000: the ranges never meet
+#define	TEXNUM_LIGHTMAPS	(TEXNUM_IMAGES + MAX_GLTEXTURES)
+#define	TEXNUM_STYLEPAGES	0x10000000
 
 //===================================================================
 
@@ -374,7 +387,7 @@ qboolean RW_WorldShaderReady (void);
 qboolean RW_Plain (const msurface_t *surf);
 
 // gl_rovl.c: map overlays
-void OVL_Begin (model_t *mod, const byte *bsp, int bsplen);
+void OVL_Begin (model_t *mod, const byte *bsp, int bsplen, const bspinfo_t *info);
 msurface_t *OVL_SurfaceArray (model_t *mod, int count);
 void OVL_BuildSurfaces (model_t *mod, int count);
 void OVL_BuildPages (model_t *mod);
@@ -427,16 +440,25 @@ void R_DrawOverlaySurface (msurface_t *surf);
 void LM_UploadOverlayPage (int page, int w, int h, const byte *bgra);
 // the surface drawing, lightmap and light paint code (gl_rsurf.c, gl_light.c, gl_lpaint.c)
 const float *R_ModelOrg (void);					// gl_rsurf.c: the view origin in the space of what is being drawn (the world shader's eye)
+qboolean R_AreaVisible (int area);				// gl_rsurf.c: whether the view's area bits show an area (refdef_t.areabits)
 image_t *R_TextureAnimation (mtexinfo_t *tex);
 int LM_NumPages (void);
+void LM_Shutdown (void);
+void LM_FreeMap (void);					// gl_rsurf.c: the map's page textures, style textures and world buffers are deleted
+qboolean LM_OutOfVideoMemory (void);			// gl_rsurf.c: the driver ran out of memory for a texture since the last call
+_Noreturn void LM_NoVideoMemory (void);			// gl_rsurf.c: refuses the map being loaded, its lighting's textures deleted
 void GL_BuildPolygonFromSurface (msurface_t *fa);
 void GL_CreateSurfaceLightmap (msurface_t *surf);
 qboolean GL_LightmapFits (int w, int h);
+int GL_MaxLightmapSide (void);					// gl_rsurf.c: the largest power of two a lightmap page can be: the driver's largest texture rounded down, at least 128
 qboolean R_SurfaceHasLightmap (const msurface_t *surf);
-void GL_BeginBuildingLightmaps (model_t *m);
+void GL_BeginBuildingLightmaps (model_t *m, int widest, int tallest);
+void LM_PageSize (int *w, int *h);				// gl_rsurf.c: the size of every lightmap page of the map, in luxels
 void GL_EndBuildingLightmaps (void);
 void R_SetCacheState (msurface_t *surf);		// gl_light.c
 void R_BuildLightMap (msurface_t *surf, byte *dest, int stride);
+byte *R_LightmapScratch (int luxels);				// gl_light.c: room for one lightmap of luxels luxels in texture format, asked for before R_BuildLightMap
+void R_FreeLightBlock (void);						// gl_light.c: the light block and the scratch are freed
 qboolean LP_PaintSurface (lightpaint_t *lp, msurface_t *surf, float dist, int ownOffset);
 
 // the texels of every lightmap page: blue, green, red, alpha, the layout drivers keep textures in (gl_core.h)
@@ -483,6 +505,7 @@ extern int		ml_shadowed[12];
 extern int		rm_bml_max, rm_bml_static;	// the model's lighting lights: most lights, and how many of them are static
 extern int		rm_bml_nodl;		// the dynamic lights are not among the 12 (the shader adds them per vertex)
 extern float	rm_lfv_ambient;		// the model's lighting ambient
+#define RM_MAX_POSEVERTS	32768	// pose vertices of a replacement (glTF) model; the MD2/MDX loaders still enforce MAX_VERTS. Sizes s_lerped and the reflection-map per-vertex caches
 extern vec3_t	OutVertexColors[RM_MAX_POSEVERTS];
 void ML_Gather (vec3_t sample_origin);
 float ML_VertexLight (int vert, int normal_a, int normal_b, float blend);
@@ -521,6 +544,7 @@ void	R_ModulesAssetSourcesChanged (void);
 void	R_ModulesMapRegistering (void);
 
 void R_RenderView (refdef_t *fd);
+void R_ReadHostRefdef (refdef_t *to, const refdef_t *host);	// the host's refdef_t into ours: its own size is read, the rest is zero
 
 // view set-up
 #define R_ZNEAR	4.0			// the view's near plane

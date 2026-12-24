@@ -299,6 +299,84 @@ void SV_StepClientRand (void)
 		Q_rand ();
 }
 
+static qboolean	sv_level_open = true;	// SV_SetLevelOpen: the level that runs is open to protocol 32 clients
+
+/*
+=================
+SV_ClosedLevelText
+
+The reason a level that is not open refuses protocol 32 clients, with no line feed (the print adds its own)
+=================
+*/
+void SV_ClosedLevelText (char *text, int size)
+{
+	Com_sprintf (text, size, "This client can't play the map %s over the network.", sv.name);
+}
+
+/*
+=================
+SV_CheckChallenge
+
+Whether the address has answered a challenge with this number; says why not when it has not.
+rtt is the time from the challenge to the connect: a first guess of the round trip
+=================
+*/
+static qboolean SV_CheckChallenge (netadr_t adr, int challenge, int *rtt)
+{
+	int		i;
+
+	*rtt = 0;
+	if (NET_IsLocalAddress (adr))
+		return true;
+
+	for (i=0 ; i<MAX_CHALLENGES ; i++)
+	{
+		if (NET_CompareBaseAdr (net_from, svs.challenges[i].adr))
+		{
+			if (challenge == svs.challenges[i].challenge)
+				break;		// good
+			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nBad challenge.\n");
+			return false;
+		}
+	}
+	if (i == MAX_CHALLENGES)
+	{
+		Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nNo challenge for address.\n");
+		return false;
+	}
+	*rtt = curtime - svs.challenges[i].time;
+	return true;
+}
+
+/*
+=================
+SV_RefuseOnClosedLevel
+
+On a level that is not open, a request that is not the local client's gets the print that says why,
+and nothing else: the text is cut from its end so that the answer, line feed included, is no longer
+than the request, and there is none when even an empty text would be longer. Returns true when the
+request is refused
+=================
+*/
+static qboolean SV_RefuseOnClosedLevel (netadr_t adr)
+{
+	char	text[MAX_STRING_CHARS], answer[MAX_STRING_CHARS];
+	int		limit;
+
+	if (sv_level_open || NET_IsLocalAddress (adr))
+		return false;
+
+	Com_DPrintf ("%s: refused, this map can't be played over the original protocol\n", NET_AdrToString (adr));
+	SV_ClosedLevelText (text, sizeof(text));
+	limit = net_message.cursize - 4;		// the request, less the marker the answer carries too
+	if (limit >= 7)		// "print", its line feed and the text's: the least that is a print
+	{
+		Com_sprintf (answer, sizeof(answer), "print\n%.*s\n", limit - 7, text);
+		Netchan_OutOfBand (NS_SERVER, adr, (int)strlen (answer), (byte *)answer);
+	}
+	return true;
+}
+
 /*
 =================
 SVC_GetChallenge
@@ -399,27 +477,8 @@ void SVC_DirectConnect (void)
 		}
 	}
 
-	// see if the challenge is valid
-	rtt = 0;
-	if (!NET_IsLocalAddress (adr))
-	{
-		for (i=0 ; i<MAX_CHALLENGES ; i++)
-		{
-			if (NET_CompareBaseAdr (net_from, svs.challenges[i].adr))
-			{
-				if (challenge == svs.challenges[i].challenge)
-					break;		// good
-				Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nBad challenge.\n");
-				return;
-			}
-		}
-		if (i == MAX_CHALLENGES)
-		{
-			Netchan_OutOfBandPrint (NS_SERVER, adr, "print\nNo challenge for address.\n");
-			return;
-		}
-		rtt = curtime - svs.challenges[i].time;		// from the challenge to the connect: a first guess of the round trip
-	}
+	if (!SV_CheckChallenge (adr, challenge, &rtt) || SV_RefuseOnClosedLevel (adr))
+		return;
 
 	newcl = &temp;
 	memset (newcl, 0, sizeof(client_t));
@@ -520,6 +579,38 @@ gotnewcl:
 
 	if (g_idle->value)
 		Cvar_ForceSet ("g_idle", "0");		// a client wakes a game that suspended itself (SV_IdleFrame)
+}
+
+/*
+==================
+SV_SetLevelOpen
+
+Keeps SV_SpawnServer's answer to whether the level that starts is open to protocol 32 clients. When it
+is not, the connected clients that are not local are sent why, whatever their message level, and dropped;
+a game that asked for all disconnects hears of each
+==================
+*/
+void SV_SetLevelOpen (qboolean open)
+{
+	int			i;
+	client_t	*cl;
+	char		text[MAX_STRING_CHARS];
+
+	sv_level_open = open;
+	if (open)
+		return;
+
+	Com_Printf ("The map %s can't be played by network clients: %s.\n", sv.name,
+		dedicated->value ? "no client can join" : "only the local client can join");
+	SV_ClosedLevelText (text, sizeof(text));
+	for (i=0, cl=svs.clients ; i<maxclients->value ; i++, cl++)
+	{
+		if (cl->state < cs_connected || NET_IsLocalAddress (cl->netchan.remote_address))
+			continue;
+		cl->messagelevel = PRINT_LOW;
+		SV_ClientPrintf (cl, PRINT_HIGH, "%s\n", text);
+		SV_DropClient (cl);
+	}
 }
 
 int Rcon_Validate (void)
@@ -1296,6 +1387,7 @@ void SV_Shutdown (char *finalmsg, qboolean reconnect)
 	// free server static data
 	if (svs.clients)
 	{
+		SV_FreeFrameBuffers ();
 		for (i = 0; i < maxclients->value; i++)
 			SV_FreeDownload (&svs.clients[i]);
 		Z_Free (svs.clients);

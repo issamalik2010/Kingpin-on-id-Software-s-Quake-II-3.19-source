@@ -113,7 +113,7 @@ typedef enum
 typedef struct
 {
 	int					areabytes;
-	byte				areabits[MAX_MAP_AREAS/8];		// portalarea visibility bits
+	byte				*areabits;		// portalarea visibility bits: this frame's slot in the block SV_SizeFrameBuffers makes, set when the frame is built (NULL until then)
 	player_state_t		ps;
 	int					num_entities;
 	int					first_entity;		// into the circular sv_packet_entities[]
@@ -289,6 +289,8 @@ void SV_DropClient (client_t *drop);
 void SV_FreeDownload (client_t *cl);
 int SV_Rand (void);
 void SV_StepClientRand (void);
+void SV_ClosedLevelText (char *text, int size);	// why a level that is not open refuses protocol 32 clients, no line feed
+void SV_SetLevelOpen (qboolean open);	// whether the level that starts is open to protocol 32 clients (SV_SpawnServer)
 
 // sv_gamespy.c: GameSpy reporting (public dedicated servers)
 qboolean SV_GameSpyInit (int queryport, char *ip);
@@ -400,6 +402,8 @@ void SV_KickBan_f (void);	// "kickban"
 void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg);
 void SV_RecordDemoMessage (void);
 void SV_BuildClientFrame (client_t *client);
+void SV_SizeFrameBuffers (void);		// sizes the frames' area bits and the merged visibility row from the loaded map
+void SV_FreeFrameBuffers (void);		// frees them (SV_Shutdown)
 
 
 void SV_Error (char *error, ...) KP_PRINTF (1, 2);

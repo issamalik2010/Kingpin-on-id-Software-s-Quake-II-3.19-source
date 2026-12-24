@@ -31,7 +31,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdlib.h>
 #include <stddef.h>
 
-#include "ref.h"
+#include "../qcommon/qcommon.h"
+#include "../ref_gl/ref.h"
 #include "kpframe.h"
 #include "kpscreen.h"
 #include "../qcommon/kpassets.h"
@@ -53,7 +54,8 @@ typedef struct
 	int				serverframe;
 	int				servertime;		// server time the message is valid for (in msec)
 	int				deltaframe;
-	byte			areabits[MAX_MAP_AREAS/8];		// portalarea visibility bits
+	int				areabytes;
+	byte			areabits[MAX_FRAME_AREABYTES];		// portalarea visibility bits
 	player_state_t	playerstate;
 	int				num_entities;
 	int				parse_entities;	// non-masked index into cl_parse_entities array

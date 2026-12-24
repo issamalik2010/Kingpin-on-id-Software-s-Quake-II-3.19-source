@@ -252,6 +252,7 @@ enum svc_ops_e
 
 #define PRINT_LEVEL_MASK	3		// the print level in svc_print's byte; kpded2 game DLLs put a colour code above it
 #define PRINT_COLOR_SHIFT	2		// svc_print's byte above the print level: a colour code 1..7 for the console line (0 and above 7: none)
+#define MAX_FRAME_AREABYTES	255		// the most bytes of area bits a svc_frame carries: its length is one byte
 
 //==============================================
 
@@ -698,13 +699,16 @@ CMODEL
 
 
 #include "../qcommon/qfiles.h"
+#include "../qcommon/q_shsys.h"
 
 cmodel_t	*CM_LoadMap (char *name, qboolean clientload, unsigned *checksum);
 void		CM_SourcesChanged (void);
 qboolean	CM_SourcesStale (void);	// 1 while a change is marked: the last load did not read the file again (a client load while the local server runs)
+qboolean	CM_FitsOriginal (void);	// whether the loaded map is one clients of protocol 32 can play (counts and face lightmaps within what the original game takes); false with no map and after a refused load
 cmodel_t	*CM_InlineModel (char *name);	// *1, *2, etc
 
 int			CM_NumClusters (void);
+int			CM_NumAreas (void);		// the loaded map's areas; 1 for the empty map
 int			CM_NumInlineModels (void);
 char		*CM_EntityString (void);
 
@@ -724,6 +728,8 @@ trace_t		CM_TransformedBoxTrace (vec3_t start, vec3_t end,
 						  int headnode, int brushmask,
 						  vec3_t origin, vec3_t angles);
 
+// a row is readable as (CM_NumClusters () + 31) >> 5 four-byte words (SV_FatPVS reads whole words); only the bits of the
+// map's clusters mean anything
 byte		*CM_ClusterPVS (int cluster);
 byte		*CM_ClusterPHS (int cluster);
 
@@ -748,7 +754,7 @@ void		CM_WritePortalState (FILE *f);
 void		CM_ReadPortalState (FILE *f);
 
 extern int			numtexinfo;
-extern mapsurface_t	map_surfaces[MAX_MAP_TEXINFO];	// the loaded map's surfaces, by texinfo number
+extern mapsurface_t	*map_surfaces;					// the loaded map's surfaces, by texinfo number
 extern int			c_traces, c_brush_traces;		// box traces and brush traces counted since the "showtrace" line last printed them
 extern int			c_pointcontents;				// point contents tests counted the same way
 
@@ -970,7 +976,6 @@ void Qcommon_Init (int argc, char **argv);
 void Qcommon_Frame (int msec);
 void Qcommon_Shutdown (void);
 
-#define NUMVERTEXNORMALS	162
 extern	vec3_t	bytedirs[NUMVERTEXNORMALS];
 
 // this is in the client code, but can be used for debugging from server
@@ -1000,8 +1005,6 @@ struct game_export_s	*Sys_GetGameAPI (struct game_import_s *parms);
 kp_get_game_extension_base_t	Sys_GetGameExtensionBase (void);
 
 char	*Sys_ConsoleInput (void);
-qboolean	Sys_CasePath (char *path, int keep);	// FS_CasePath's work after the first keep characters (-1: none)
-const char	*Sys_HomeDir (void);	// the folder for the player's own files (~/.kingpin), "" when there is none
 const char	*Sys_LogDir (void);		// the folder of the log file and of crash/
 void	Sys_ConsoleOutput (char *string);
 void	Sys_SendKeyEvents (void);

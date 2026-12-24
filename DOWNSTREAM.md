@@ -190,6 +190,11 @@ frozen from the release that carries them). `Draw2DQuads` clamps a picture to it
 lies outside 0..1 with `R2D_REPEAT` (its own wrap mode is put back afterwards); a name of NULL ignores the flag, and a
 flag bit that is not defined draws nothing.
 
+The renderer's host capabilities gain `REFEX_HOST_AREABYTES`, and `refdef_t` gains `areabytes`, the length of the view's
+area bits, read only when the host declares the bit (`ref_gl/ref_ex.h`, `ref_gl/ref.h`). The engine declares it, so a
+module that fills a `refdef_t` of its own with `areabits` set also sets `areabytes`, or zeroes the structure first (0 is
+the 32 bytes of the original game).
+
 Provisional: asset sources (`qcommon/kpassets.h`, `KP_HAVE_ASSET_SOURCES`, reached through `client/client.h`). The header is the
 contract (KP-RFC 0001 section 7.3): the calls, when the list is made, what a source says of an asset, the origin values,
 and what upstream keeps for itself (links, writes, listings, streamed opens, the game library, downloads). It offers, beyond
@@ -243,3 +248,8 @@ change, while a frame is drawn, during a map registration, while the client star
 the start-up assembly before it. The origin rules and download refusals apply at every lookup, so a reassembly changes none of
 them; acting on a server's word is the module's decision, and the header lists what it then answers for. The renderer part's
 `AssetSourcesChanged` now also comes at a reassembly.
+
+Shared headers: the engine and the renderer now compile one copy of each header the renderer had its own copy of. `client/ref.h`
+is gone: include `ref_gl/ref.h`. The renderer's `ref_gl/q_shared.h` and `ref_gl/q_shared.c` are gone: include and compile
+`game/q_shared.h` and `game/q_shared.c`. `ref_gl/qfiles.h` is gone: include `qcommon/qfiles.h`. `ref_gl/game.h` is gone: include
+`game/game.h`. `ref_gl/anorms.h` is gone: include `client/anorms.h`. `ref_gl/winquake.h` is gone, and nothing replaces it.

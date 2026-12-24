@@ -67,10 +67,12 @@ class Client:
         self.buttons = buttons
         self.lines.extend([f"u {MOVE_MSEC} {cmd}"] * (msec // MOVE_MSEC))
 
-    def info(self, *, name: str = "", skin: str = "male_thug/001 001 001", rate: int = RATE) -> None:
+    def info(self, *, name: str = "", skin: str = "male_thug/001 001 001", rate: int = RATE, msg: int = 0) -> None:
         """a userinfo: the first is the one the client connects with, a later one a change (the name is botNN unless
-        given)"""
+        given; msg, when above 0, is the message level the client asks for)"""
         info = f"\\name\\{name or f'bot{self.number:02d}'}\\skin\\{skin}\\rate\\{rate}\\hand\\0\\fov\\90\\ver\\122"
+        if msg:
+            info += f"\\msg\\{msg}"
         self.lines.append(f"info {quoted(info)}")
 
     def cmd(self, text: str) -> None:
@@ -97,6 +99,7 @@ class Scenario:
 
     doc: str
     end: int
+    map: str = MAP
     maxclients: int = MAXCLIENTS
     clients: list[Client] = field(default_factory=list)
     sets: list[tuple[str, str]] = field(default_factory=list)
@@ -150,8 +153,13 @@ class Scenario:
         """the server sent client number a connectionless datagram that starts with text (as the log writes it)"""
         self.expects.append(f'expect {number} sent "{text}"')
 
+    def expect_got(self, number: int, text: str) -> None:
+        """a datagram of client number's connection, sent in the game, holds text (as the log writes it)"""
+        self.expects.append(f'expect {number} got "{text}"')
+
     def expect_con(self, text: str) -> None:
-        """the server's console printed a line with text in it (as the log writes it)"""
+        """the server's console printed a line with text in it (as the log writes it); an error line that holds the text
+        is expected, not a failure of the play"""
         self.expects.append(f'expect con "{text}"')
 
     def expect_gaps(self, number: int) -> None:
@@ -185,7 +193,7 @@ class Scenario:
         sv = [line for _, line in sorted(self.sv_lines, key=lambda t: t[0])]
         body = [
             *head,
-            f"map {MAP}",
+            f"map {self.map}",
             f"set maxclients {self.maxclients}",
             *sets,
             *([f"assets {self.assets}"] if self.assets else []),
@@ -300,6 +308,138 @@ def map_change() -> Scenario:
     for t in (3000, 8000, 13000):
         s.expect(1, "spawned", t)
         s.expect(2, "spawned", t)
+    return s
+
+
+@scenario
+def closed_level_refusal() -> Scenario:
+    """A client with the protocol of Kingpin 1.21 asks for a level of the QBSP map layout, one the original game
+    cannot load. The server refuses it after its challenge with the print that names the map, and it has no
+    slot."""
+    s = new(closed_level_refusal, 4000)
+    s.map = "gen_rooms_q"
+    s.client(500).move(MOVE_MSEC)
+    s.expect_sent(1, "print\\x0aThis client can't play the map gen_rooms_q over the network.")
+    s.expect_con("The map gen_rooms_q can't be played by network clients: no client can join.")
+    s.expect(1, "free", 3000)
+    return s
+
+
+@scenario
+def closed_level_by_areas() -> Scenario:
+    """A client with the protocol of Kingpin 1.21 asks for a level of the original map layout that has 301 areas, more
+    than the original game takes and nothing else past its limits. The server refuses it as it refuses a level of the
+    QBSP layout."""
+    s = new(closed_level_by_areas, 4000)
+    s.map = "gen_areas_i"
+    s.client(500).move(MOVE_MSEC)
+    s.expect_sent(1, "print\\x0aThis client can't play the map gen_areas_i over the network.")
+    s.expect(1, "free", 3000)
+    return s
+
+
+@scenario
+def open_level_by_areas() -> Scenario:
+    """A client with the protocol of Kingpin 1.21 joins a level of the original map layout that has 130 areas and 256
+    area portal records, the most the original game takes: the level is open, the client is let in and walks, and each
+    frame carries the 32 bytes of
+    area bits the protocol holds."""
+    s = new(open_level_by_areas, 4000)
+    s.map = "gen_areas_o"
+    walk(s.client(500), [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 3000)
+    s.expect(1, "spawned", 2000)
+    return s
+
+
+@scenario
+def closed_level_by_lightmap() -> Scenario:
+    """A client with the protocol of Kingpin 1.21 asks for a level of the original map layout that has a face with a
+    lightmap of 31 by 28 luxels, 868, one more than the original game's renderer takes, and nothing else past its
+    limits. The server refuses it as it refuses a level of the QBSP layout."""
+    s = new(closed_level_by_lightmap, 4000)
+    s.map = "gen_luxels_i"
+    s.client(500).move(MOVE_MSEC)
+    s.expect_sent(1, "print\\x0aThis client can't play the map gen_luxels_i over the network.")
+    s.expect(1, "free", 3000)
+    return s
+
+
+@scenario
+def open_level_by_lightmap() -> Scenario:
+    """A client with the protocol of Kingpin 1.21 joins a level of the original map layout that has a face with a
+    lightmap of 51 by 17 luxels, 867, the most the original game's renderer takes: the level is open and the client is
+    let in and walks."""
+    s = new(open_level_by_lightmap, 4000)
+    s.map = "gen_luxels_o"
+    walk(s.client(500), [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 3000)
+    s.expect(1, "spawned", 2000)
+    return s
+
+
+@scenario
+def closed_level_short_request() -> Scenario:
+    """A client with a short userinfo asks for a level that is not open. The answer is the print, its text cut from the
+    end to the request's length and ended by its line feed."""
+    s = new(closed_level_short_request, 4000)
+    s.map = "gen_rooms_q"
+    c = s.client(500)
+    c.lines = ["info " + quoted("\\name\\a")]
+    c.move(MOVE_MSEC)
+    s.expect_sent(1, "print\\x0aThis client can't play the m\\x0a")
+    s.expect(1, "free", 3000)
+    return s
+
+
+@scenario
+def closed_level_change() -> Scenario:
+    """One client is in the game on an open level when the operator changes to a level of the QBSP layout (gamemap): the
+    server drops it with the print and the disconnect. The operator changes back to the open level (map) and a client
+    that asks then is let in."""
+    s = new(closed_level_change, 14000)
+    walk(s.client(500), [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 3900)
+    s.client(11000).move(MOVE_MSEC)
+    s.sv(0, "spawn", s.first, BOX, 160, 64, 0)
+    s.op(4000, "gamemap gen_rooms_q")
+    s.op(9000, "map gen_rooms")
+    s.expect(1, "spawned", 3000)
+    s.expect(1, "zombie", 4500)
+    s.expect(1, "free", 8000)
+    s.expect(2, "spawned", 13000)
+    return s
+
+
+@scenario
+def closed_level_change_quiet() -> Scenario:
+    """The client that is in the game on an open level asked for chat only (msg 3) when the operator changes to a level
+    of the QBSP layout: it still gets the print that says why, before the disconnect."""
+    s = new(closed_level_change_quiet, 8000)
+    c = s.client(500)
+    c.lines = []
+    c.info(msg=3)
+    walk(c, [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 3900)
+    s.sv(0, "spawn", s.first, BOX, 160, 64, 0)
+    s.op(4000, "gamemap gen_rooms_q")
+    s.expect(1, "spawned", 3000)
+    s.expect_got(1, "This client can't play the map gen_rooms_q over the network.")
+    s.expect(1, "free", 7000)
+    return s
+
+
+@scenario
+def too_many_inline_models() -> Scenario:
+    """One client is in the game when the operator starts a map of 1,024 models (the world and 1,023 inline ones, the
+    most a map has), more than the protocol's 256 model numbers: the server refuses the map with an error that names
+    the limit and writes nothing past its model table, and drops the client. The operator then starts the first map
+    again and a client that asks is let in."""
+    s = new(too_many_inline_models, 9000)
+    walk(s.client(500), [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 3900)
+    s.client(7000).move(MOVE_MSEC)
+    s.sv(0, "spawn", s.first, BOX, 160, 64, 0)
+    s.op(4000, "map gen_t3_inline1024")
+    s.op(6000, "map gen_rooms")
+    s.expect(1, "spawned", 3000)
+    s.expect_con("SV_SpawnServer: map has too many inline models (1024 >= 256)")
+    s.expect(2, "spawned", 8500)
     return s
 
 

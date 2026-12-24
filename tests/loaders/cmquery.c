@@ -27,19 +27,23 @@ See the GNU General Public License for more details.
 //   leafs MINS MAXS n=N top=1|0            CM_BoxLeafnums with room for N leaves, the world's head node or NULL as topnode
 //   box MINS MAXS                          CM_HeadnodeForBox (its answer is the head node H "box" names afterwards)
 //   pvs C | phs C                          CM_ClusterPVS, CM_ClusterPHS
+//   selfvis C                              whether cluster C has its own bit set in its PVS row and in its PHS row
 //   cluster L | area L                     CM_LeafCluster, CM_LeafArea
 //   conn A B | portal N V | areabits A     CM_AreasConnected, CM_SetAreaPortalState, CM_WriteAreaBits
 //   hvis NODE HEXBYTES                     CM_HeadnodeVisible on the bytes
-//   inline NAME|-                          CM_InlineModel (- is NULL)
+//   inline NAME|-|kept [keep=1]            CM_InlineModel (- is NULL); keep=1 keeps the model it gives for later
+//                                          queries; kept: that model as it is now (no call)
 //   counts | surfaces                      the counts, the entity string; the surface table
-//   wportal | rportal N:V,N:V,... | -      CM_WritePortalState (the nonzero words of the 1024), CM_ReadPortalState from a block
-//                                          of zeros with those words set
+//   wportal | rportal N:V,N:V,... | -      CM_WritePortalState (the nonzero words; words=W after them when there are not
+//     [words=W]                            1,024), CM_ReadPortalState from a block of W words (1,024 without words=) of
+//                                          zeros with those words set
 //   rows KIND C KIND C                     two rows asked for in a row (pvs or phs): whether they are one row of memory
 //   repeat N QUERY                         the query N times, answered once
 //   cvar NAME VALUE                        Cvar_Set
 //
 // A vector is x,y,z; a number is decimal (a float must be exactly one) or #xxxxxxxx, the bits of a float. H is world,
-// model:N (that inline model's head node), box (the last box answer) or a number.
+// model:N (that inline model's head node), kept (the head node of the kept model as it is when the query runs),
+// box (the last box answer) or a number.
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,17 +51,29 @@ See the GNU General Public License for more details.
 #include "../../qcommon/qcommon.h"
 #include "../../qcommon/sha256.h"
 #include "cmquery.h"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #define MAX_WORDS	24
+#define GUARD_BYTES	8			// after a row of area bits: CM_WriteAreaBits writes none of them
+#define PORTAL_WORDS	1024	// the portal state of a map of up to 1,024 area portals
+#define SINK_BUFFER	(1 << 20)	// the answers of a repeated run stay in this buffer while its queries are timed
 
 static FILE			*out;
 static const char	*query_line;	// the query being run, for the messages of a broken queries file
 static const char	*case_map;		// the name the case's map is loaded under
 static cmodel_t		*world;
+static cmodel_t		*kept;			// inline keep=1: a model as CM_InlineModel gave it, read by later queries
 static int			box_head;
 static char			*words[MAX_WORDS];
 static char			empty_word[] = "";
 static int			nwords;
+static int			repeat;			// CmQuery_SetRepeat
+static double		query_seconds;	// the time the repeated runs' queries took, loads left out
 
 static void Fail (const char *what)
 {
@@ -134,6 +150,12 @@ static int Head (void)
 	}
 	if (!strcmp (v, "box"))
 		return box_head;
+	if (!strcmp (v, "kept"))
+	{
+		if (!kept)
+			Fail ("no kept model");
+		return kept->headnode;
+	}
 	return (int)strtol (v, NULL, 0);
 }
 
@@ -295,19 +317,23 @@ static void Visibility (const char *kind)
 	fputc ('\n', out);
 }
 
+// the row of the map's areas, and whether the bytes after it are as they were
 static void AreaBits (void)
 {
-	byte	buffer[40];
-	int		n, i, untouched = 1;
+	int		size = ((CM_NumAreas () + 7) >> 3) + GUARD_BYTES, n, i, untouched = 1;
+	byte	*buffer = malloc ((size_t)size);
 
-	memset (buffer, 0xaa, sizeof (buffer));
+	if (!buffer)
+		Sys_Error ("cmquery: no memory for %d bytes of area bits", size);
+	memset (buffer, 0xaa, (size_t)size);
 	n = CM_WriteAreaBits (buffer, atoi (words[1]));
-	for (i = n; i < (int)sizeof (buffer); i++)
+	for (i = n; i < size; i++)
 		if (buffer[i] != 0xaa)
 			untouched = 0;
 	fprintf (out, "areabits n=%d bits=", n);
 	Row (buffer, n);
 	fprintf (out, " guard=%s\n", untouched ? "ok" : "written");
+	free (buffer);
 }
 
 // the visibility row given in hex (the clusters past its end are not visible)
@@ -328,7 +354,18 @@ static void HeadnodeVisible (void)
 
 static void Inline (void)
 {
-	cmodel_t	*m = CM_InlineModel (strcmp (words[1], "-") ? words[1] : NULL);
+	cmodel_t	*m;
+
+	if (!strcmp (words[1], "kept"))
+	{
+		if (!kept)
+			Fail ("no kept model");
+		m = kept;
+	}
+	else
+		m = CM_InlineModel (strcmp (words[1], "-") ? words[1] : NULL);
+	if (KeyInt ("keep", 0))
+		kept = m;
 
 	fprintf (out, "inline mins=");
 	BitsVec (m->mins);
@@ -361,24 +398,26 @@ static void Surfaces (void)
 	fputc ('\n', out);
 }
 
-// the 1,024 words of the portal state, as the nonzero ones (index:value) and the digest of all of them
+// the words of the portal state, as the nonzero ones (index:value) and the digest of all of them; their count when it is
+// not 1,024
 static void WritePortals (void)
 {
 	FILE	*f = tmpfile ();
-	byte	block[4096];
+	byte	*block;
 	char	hex[SHA256_HEX];
+	long	size;
 	int		i, first = 1;
 
 	if (!f)
 		Sys_Error ("cmquery: no temporary file");
-	memset (block, 0xaa, sizeof (block));
 	CM_WritePortalState (f);
-	if (fseek (f, 0, SEEK_SET) || fread (block, 1, sizeof (block), f) != sizeof (block))
-		Sys_Error ("cmquery: the portal state is not 4096 bytes");
+	if ((size = ftell (f)) <= 0 || size % 4 || fseek (f, 0, SEEK_SET) || !(block = malloc ((size_t)size))
+		|| fread (block, 1, (size_t)size, f) != (size_t)size)
+		Sys_Error ("cmquery: the portal state is not whole words");
 	fclose (f);
-	SHA256_Of (block, sizeof (block), hex);
+	SHA256_Of (block, (size_t)size, hex);
 	fprintf (out, "wportal sha=%.16s nz=", hex);
-	for (i = 0; i < 1024; i++)
+	for (i = 0; i < size / 4; i++)
 	{
 		unsigned	v = (unsigned)block[4 * i] | (unsigned)block[4 * i + 1] << 8 | (unsigned)block[4 * i + 2] << 16 |
 					(unsigned)block[4 * i + 3] << 24;
@@ -391,18 +430,20 @@ static void WritePortals (void)
 	}
 	if (first)
 		fputc ('-', out);
+	if (size / 4 != PORTAL_WORDS)
+		fprintf (out, " words=%ld", size / 4);
 	fputc ('\n', out);
+	free (block);
 }
 
 static void ReadPortals (void)
 {
 	FILE		*f = tmpfile ();
-	int			block[1024];
+	int			count = KeyInt ("words", PORTAL_WORDS), *block;
 	const char	*s = words[1];
 
-	if (!f)
-		Sys_Error ("cmquery: no temporary file");
-	memset (block, 0, sizeof (block));
+	if (!f || count < 1 || !(block = calloc ((size_t)count, sizeof (*block))))
+		Sys_Error ("cmquery: no temporary file or no block of %d words", count);
 	while (strcmp (s, "-") && *s)
 	{
 		const char	*colon = strchr (s, ':');
@@ -412,15 +453,16 @@ static void ReadPortals (void)
 			Sys_Error ("cmquery: the portal word %s is not N:V", s);
 		value = atoi (colon + 1);
 
-		if (index < 0 || index >= 1024)
+		if (index < 0 || index >= count)
 			Sys_Error ("cmquery: portal %d is not in the block", index);
 		block[index] = value;
 		s = strchr (s, ',') ? strchr (s, ',') + 1 : "";
 	}
-	if (fwrite (block, 1, sizeof (block), f) != sizeof (block) || fseek (f, 0, SEEK_SET))
+	if (fwrite (block, sizeof (*block), (size_t)count, f) != (size_t)count || fseek (f, 0, SEEK_SET))
 		Sys_Error ("cmquery: cannot write the portal state");
 	CM_ReadPortalState (f);
 	fclose (f);
+	free (block);
 	fprintf (out, "rportal ok\n");
 }
 
@@ -474,6 +516,18 @@ static void BoxHull (void)
 	fprintf (out, "box head=%d\n", box_head);
 }
 
+// whether a cluster's own bit is set in its PVS row and in its PHS row
+static void SelfVisible (void)
+{
+	int			cluster = atoi (words[1]);
+	const byte	*pvs = CM_ClusterPVS (cluster);
+	int			in_pvs = cluster >= 0 && (pvs[cluster >> 3] >> (cluster & 7) & 1);
+	const byte	*phs = CM_ClusterPHS (cluster);
+	int			in_phs = cluster >= 0 && (phs[cluster >> 3] >> (cluster & 7) & 1);
+
+	fprintf (out, "selfvis pvs=%d phs=%d\n", in_pvs, in_phs);
+}
+
 static void LeafCluster (void)
 {
 	fprintf (out, "cluster n=%d\n", CM_LeafCluster (atoi (words[1])));
@@ -519,6 +573,7 @@ static const struct
 	{"phs", PhsQuery}, {"rows", Rows}, {"cluster", LeafCluster}, {"area", LeafArea}, {"conn", Connected},
 	{"portal", SetPortal}, {"areabits", AreaBits}, {"hvis", HeadnodeVisible}, {"inline", Inline},
 	{"counts", Counts}, {"surfaces", Surfaces}, {"wportal", WritePortals}, {"rportal", ReadPortals}, {"cvar", SetCvar},
+	{"selfvis", SelfVisible},
 };
 
 // one query; an ERR_DROP leaves it through the abortframe of the caller
@@ -586,18 +641,37 @@ static void Repeat (void)
 	fclose (sink);
 }
 
-// the queries of the file on the map, an answer line each; the number of queries, or -1 when there is no such file
-static int Run (FILE *results, const char *name, const char *map, const char *queries_path)
+// a monotonic clock, in seconds
+static double Seconds (void)
+{
+#ifdef _WIN32
+	static LARGE_INTEGER	rate;
+	LARGE_INTEGER			now;
+
+	if (!rate.QuadPart)
+		QueryPerformanceFrequency (&rate);
+	QueryPerformanceCounter (&now);
+	return (double)now.QuadPart / (double)rate.QuadPart;
+#else
+	struct timespec	now;
+
+	clock_gettime (CLOCK_MONOTONIC, &now);
+	return (double)now.tv_sec + (double)now.tv_nsec * 1e-9;
+#endif
+}
+
+// one run of the queries of the file from its start, an answer line each into out; with timed, the time of each query
+// but a load is added to query_seconds. The number of queries.
+static int RunQueries (FILE *f, const char *name, qboolean timed)
 {
 	char	line[512];
-	FILE	*f = fopen (queries_path, "r");
 	int		ran = 0;
+	double	start;
 
-	if (!f)
-		return -1;
-	out = results;
-	case_map = map;
+	if (fseek (f, 0, SEEK_SET))
+		Sys_Error ("cmquery: cannot read the queries file from its start");
 	world = NULL;
+	kept = NULL;
 	box_head = 0;
 	Cvar_Set ("map_noareas", "0");		// a case that sets it does not leave it set for the next one
 	while (fgets (line, sizeof (line), f))
@@ -606,14 +680,50 @@ static int Run (FILE *results, const char *name, const char *map, const char *qu
 		if (line[0] == '#' || !line[0])
 			continue;
 		Split (line);
+		start = Seconds ();
 		if (nwords > 2 && !strcmp (words[0], "repeat"))
 			Repeat ();
 		fprintf (out, "answer %s %d ", name, ran);
 		Guarded ();
+		if (timed && strcmp (words[0], "load"))
+			query_seconds += Seconds () - start;
 		ran++;
 	}
+	return ran;
+}
+
+// the queries of the file on the map, an answer line each, then the repeated runs into a buffer that is not written out;
+// the number of queries, or -1 when there is no such file
+static int Run (FILE *results, const char *name, const char *map, const char *queries_path)
+{
+	FILE	*f = fopen (queries_path, "r"), *sink = NULL;
+	int		ran, k;
+
+	if (!f)
+		return -1;
+	case_map = map;
+	out = results;
+	ran = RunQueries (f, name, false);
+	query_seconds = 0;
+	if (repeat && (!(sink = tmpfile ()) || setvbuf (sink, NULL, _IOFBF, SINK_BUFFER)))
+		Sys_Error ("cmquery: no temporary file");
+	for (k = 0; k < repeat; k++)
+	{
+		if (fseek (sink, 0, SEEK_SET))
+			Sys_Error ("cmquery: cannot write the temporary file from its start");
+		out = sink;
+		RunQueries (f, name, true);
+	}
+	out = results;
+	if (sink)
+		fclose (sink);
 	fclose (f);
 	return ran;
+}
+
+void CmQuery_SetRepeat (int times)
+{
+	repeat = times;
 }
 
 // the compiler and architecture this program was built for: the name of a platform's own pinned answers, where its
@@ -645,6 +755,9 @@ void CmQuery_RunCase (FILE *results, const char *name, const char *file)
 	n = Run (results, name, file, queries);
 	if (n < 0)
 		fprintf (results, "result %s verdict=harness msg=\"no queries file\"\n", name);
+	else if (repeat)
+		fprintf (results, "result %s verdict=ok queries=%d platform=%s repeat=%d seconds=%.6f\n", name, n, Platform (),
+			repeat, query_seconds);
 	else
 		fprintf (results, "result %s verdict=ok queries=%d platform=%s\n", name, n, Platform ());
 }

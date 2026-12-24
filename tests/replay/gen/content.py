@@ -14,10 +14,12 @@
 
 import shutil
 import struct
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
-from gen import bsp, formats, overlay
+from gen import bsp, formats, limits, overlay, tiles
 from gen.formats import RGB
 
 ICON_RADIUS = 14
@@ -118,6 +120,21 @@ ROOMS: dict[str, dict[str, Any]] = {
     "gen_unlit": {"texset": "gen", "lit": False},
     "gen_img": {"texset": "genimg"},
 }
+# the two-room maps in the QBSP map layout: each one's name, and the map of ROOMS whose QBSP twin it is
+QBSP_ROOMS: dict[str, str] = {"gen_rooms_q": "gen_rooms"}
+# the maps at the limits the QBSP layout lifts, by name: the builder, its size, and whether the file is in the QBSP
+# layout (gen_areas' faces have more vertices than an IBSP edge can number)
+LIMIT_MAPS: dict[str, tuple[Callable[..., bytes], int, bool]] = {
+    "gen_chain": (bsp.deep_chain, 1500, False),
+    "gen_deep": (bsp.deep_chain, 131072, False),
+    "gen_areas": (bsp.many_areas, 3000, True),
+    "gen_areas_i": (bsp.many_areas, 300, False),
+    "gen_areas_o": (bsp.many_areas, 129, False),
+    "gen_polys": (bsp.polygon_room, 200, False),
+    # a lit face of 31 x 28 luxels (868, one more than the original game's renderer takes) and one of 51 x 17 (867)
+    "gen_luxels_i": (partial(bsp.lightmap_room, rows=28), 31, False),
+    "gen_luxels_o": (partial(bsp.lightmap_room, rows=17), 51, False),
+}
 
 
 def _world(root: Path) -> None:
@@ -125,8 +142,24 @@ def _world(root: Path) -> None:
     _textures(root, "gen2", (60, -20, -40))
     for name, kwargs in ROOMS.items():
         write(root, f"maps/{name}.bsp", bsp.two_rooms(**kwargs))
+    for name, ibsp in QBSP_ROOMS.items():
+        write(root, f"maps/{name}.bsp", bsp.two_rooms(**ROOMS[ibsp], qbsp=True))
+    for name, (builder, size, qbsp) in LIMIT_MAPS.items():
+        write(root, f"maps/{name}.bsp", builder(size, qbsp=qbsp))
     _overlays(root)
     _images(root)
+    _limits(root)
+
+
+def _limits(root: Path) -> None:
+    """the world-limit scenes' maps and their flat-colour textures"""
+    for texdir, props, count in (("gen_t3", b"", tiles.TEXTURES), (limits.PROPS_DIR, limits.PROPS, 32)):
+        for rel, data in tiles.textures(texdir, props, count).items():
+            write(root, rel, data)
+    for name, data in limits.maps().items():
+        write(root, f"maps/{name}.bsp", data)
+    for rel, data in limits.with_overlay().items():
+        write(root, rel, data)
 
 
 def _images(root: Path) -> None:

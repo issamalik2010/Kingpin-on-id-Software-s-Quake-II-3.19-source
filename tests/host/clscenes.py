@@ -62,6 +62,9 @@ class Scene:
     sv_lines: list[tuple[int, int, str]] = field(default_factory=list)  # map, frame, line
     cl_lines: list[str] = field(default_factory=list)
     maps: int = 0  # the changemap lines so far
+    # the scene this one repeats on another map: the two plays' logs are the same apart from the map's name and checksum
+    like: str = ""
+    frame_text: str = ""  # text every frame line of the client-state log must hold
     prints: list[str] = field(default_factory=list)  # lines the client's console output must hold
     never: list[str] = field(default_factory=list)  # text no line of it may hold
     downloaded: dict[str, str] = field(default_factory=dict)  # text files of a pak that arrived by download
@@ -688,6 +691,99 @@ def player_chasecam() -> Scene:
     s.cl(180, "-forward")
     s.cl(185, "+back")
     s.cl(245, "-back")
+    return s
+
+
+# ---- the QBSP maps (replay/gen/content.py: gen_rooms_q, gen_deep, gen_areas) ----
+
+MAP_QBSP = "gen_rooms_q"  # gen_rooms in the QBSP map layout
+MAP_DEEP = "gen_deep"  # gen_rooms' room cut by 131,072 parallel planes: a node tree 131,078 deep
+MAP_AREAS_I = "gen_areas_i"  # 300 rooms of 13 units in the IBSP layout: 301 areas, 38 bytes of area bits
+MAP_AREAS = "gen_areas"  # 3,000 rooms in a row: room k spans x k to k + 1 and is area k + 1 (3,001 areas)
+
+
+def room_x(k: int, step: int = 1) -> float:
+    """the middle of room k of a many_areas map whose rooms are `step` units long (gen_areas: 1; the map's own player
+    start is in room 64)"""
+    return k * step + step / 2
+
+
+def on_qbsp_rooms(original: Callable[[], Scene]) -> Callable[[], Scene]:
+    """the scene `original` played on gen_rooms_q: the same lines, a hash file of its own"""
+
+    def twin() -> Scene:
+        s = original()
+        s.doc = f"On gen_rooms_q, the QBSP layout of gen_rooms, the scene {original.__name__}: {s.doc}"
+        s.map = MAP_QBSP
+        s.like = original.__name__
+        return s
+
+    twin.__name__ = original.__name__ + "_q"
+    return twin
+
+
+scene(on_qbsp_rooms(map_areaportal))
+scene(on_qbsp_rooms(player_walk))
+
+
+def along_the_map(s: Scene, start: tuple[float, float, float]) -> None:
+    """the player walks on the floor from `start`, forward, then to the side"""
+    s.sv(ENTER, "ps", "pm_type", "normal")
+    s.sv(ENTER, "ps", "gravity", 800)
+    s.sv(ENTER, "ps", "origin", *start)
+    s.cl(140, "+forward")
+    s.cl(190, "-forward")
+    s.cl(195, "+moveright")
+    s.cl(225, "-moveright")
+    s.cl(240, "host_state")
+    s.prints.append("host_state client 4 server 2")
+
+
+@scene
+def qbsp_deep_walk() -> Scene:
+    """The player walks along and across gen_deep, the room cut into 131,072 slabs by parallel planes (a node tree
+    131,078 deep), while a box glides along it: the server's traces and entity links, the client's prediction and the
+    frames all go down the chain, and the client is still in the game at the end."""
+    s = new(qbsp_deep_walk)
+    s.map = MAP_DEEP
+    s.sv(0, "spawn", 3, BOX, 64, 128, 0)
+    s.sv(5, "glide", 3, 2, 0, 0, 0, 0, 0, 60)
+    along_the_map(s, (200, 128, 40))
+    return s
+
+
+@scene
+def qbsp_areas_walk() -> Scene:
+    """The player starts in room 1 of gen_areas (3,000 rooms in a row, 3,001 areas, so the whole run of area bits is
+    376 bytes) and walks forward through the rooms, from area 2 on, while the area portal between rooms 0 and 1 opens
+    and closes and shows and hides the box behind it. Each frame carries the 255 bytes a protocol 32 frame holds, the
+    client reads them, the renderer is given the same length, and the client is not dropped."""
+    s = new(qbsp_areas_walk)
+    s.map = MAP_AREAS
+    s.sv(0, "spawn", 3, BOX, room_x(1), 128, 0)
+    s.sv(0, "spawn", 4, TWOBOX, room_x(0), 128, 0)
+    s.sv(0, "portal", 1, "open")
+    s.sv(12, "portal", 1, "closed")
+    s.sv(16, "portal", 1, "open")
+    along_the_map(s, (room_x(1), 128, 40))
+    s.frame_text = " areabytes=255"
+    return s
+
+
+@scene
+def qbsp_areas_ibsp_walk() -> Scene:
+    """The player starts in room 1 of gen_areas_i (300 rooms of 13 units in the IBSP layout, 301 areas, 38 bytes of area
+    bits: more than the original game's 32) and walks forward through the rooms while the area portal between rooms 0
+    and 1 opens and closes and shows and hides the box behind it. The client reads the 38 bytes and is not dropped."""
+    s = new(qbsp_areas_ibsp_walk)
+    s.map = MAP_AREAS_I
+    s.sv(0, "spawn", 3, BOX, room_x(1, 13), 128, 0)
+    s.sv(0, "spawn", 4, TWOBOX, room_x(0, 13), 128, 0)
+    s.sv(0, "portal", 1, "open")
+    s.sv(12, "portal", 1, "closed")
+    s.sv(16, "portal", 1, "open")
+    along_the_map(s, (room_x(1, 13), 128, 40))
+    s.frame_text = " areabytes=38"
     return s
 
 

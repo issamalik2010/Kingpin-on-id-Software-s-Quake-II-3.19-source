@@ -62,7 +62,7 @@ list(TRANSFORM _engine PREPEND "${PROJECT_SOURCE_DIR}/")
 
 add_executable(kphost
 	main.c client.c frameevents.c screenlayers.c clrec.c net_unix.c ref_null.c ${_null_anim} snd_null.c sys_unix.c ../game/game.c ../replay/refrec.c
-	../replay/rrfields.c ../server/svrec.c ../server/gitrace.c ../loaders/engine.c ../loaders/assets.c ../loaders/cmquery.c ../loaders/manifest.c ../loaders/sound.c ${_engine})
+	../replay/rrfields.c ../server/svrec.c ../server/gitrace.c ../loaders/engine.c ../loaders/assets.c ../loaders/cmapcase.c ../loaders/cmquery.c ../loaders/manifest.c ../loaders/sound.c ${_engine})
 # compiled as the engine is: its definitions, its generated headers and hidden symbols
 target_compile_definitions(kphost PRIVATE $<TARGET_PROPERTY:kingpin,COMPILE_DEFINITIONS>)
 target_include_directories(kphost PRIVATE $<TARGET_PROPERTY:kingpin,INCLUDE_DIRECTORIES>)
@@ -111,6 +111,9 @@ foreach(_scene IN LISTS _scenes)
 			TIMEOUT 60)
 	endif()
 endforeach()
+# gen_deep: each trace of qbsp_deep_walk goes down a chain of 131,078 nodes, which takes several times the minute of
+# the other scenes under the sanitizers
+set_tests_properties(host.scene.qbsp_deep_walk PROPERTIES TIMEOUT 900)
 add_test(NAME host.retail_demos
 	COMMAND ${_play} demos --kphost $<TARGET_FILE:kphost> --game "${KP_GAME_DIR}" --demos "${KP_DEMO_DIR}"
 		--out "${_work}/out/retail" --hashes "${CMAKE_CURRENT_SOURCE_DIR}/hashes/retail")

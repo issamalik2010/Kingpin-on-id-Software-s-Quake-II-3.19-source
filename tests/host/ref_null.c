@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
 // hashed by section into the digest. Linked into kphost, and built as a renderer library the engine loads
 // (tests/README.md, "The real engine")
 #include "../replay/refrec.h"
+#include "../../qcommon/qcommon.h"
 #include "../../qcommon/sha256.h"
 #include "host.h"
 #include "nullanim.h"
@@ -352,8 +353,17 @@ static void Null_RenderFrame (refdef_t *fd)
 	RR_PutStruct (b, rr_refdef_fields, fd, HandleOf, NULL);
 	if (fd->areabits)
 	{
+		// with the host's areabytes cap the run is areabytes long (0: the original 32), and its length is printed
+		int		bytes = RR_AREABITS;
+
+		if (ri.caps & REFEX_HOST_AREABYTES)
+		{
+			RR_Printf (b, " areabytes=%d", fd->areabytes);
+			if (fd->areabytes)
+				bytes = fd->areabytes;
+		}
 		RR_Printf (b, " areabits=");
-		for (i = 0; i < RR_AREABITS; i++)
+		for (i = 0; i < bytes; i++)
 			RR_Printf (b, "%02x", fd->areabits[i]);
 	}
 	RR_Printf (b, "\n");

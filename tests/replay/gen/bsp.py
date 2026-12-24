@@ -15,7 +15,7 @@ built straight into a BSP tree (no map compiler), with brushes for the floor and
 
 import math
 import struct
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from gen.formats import RGB, Point, Vec
@@ -26,6 +26,7 @@ SURF_BAKED_LIGHT = 0x10000  # the map author's flag: a translucent face keeps th
 CONTENTS_SOLID, CONTENTS_WATER = 1, 32
 STYLE_NONE = 255
 ROOM_SIZE, ROOM_HEIGHT = 256, 128
+BSPX_NAMELEN = 24  # the name of a BSPX directory entry, zero-padded
 
 Styles = tuple[int, int, int, int]
 
@@ -47,7 +48,7 @@ class Bsp:
         self.edges: list[tuple[int, int]] = [(0, 0)]
         self.surfedges: list[int] = []
         self.texinfo: list[tuple[Vec, Vec, int, int, str]] = []
-        self.tex_index: dict[tuple[str, int, int, int], int] = {}
+        self.tex_index: dict[tuple[str, int, int, int, tuple[float, float]], int] = {}
         self.faces: list[tuple[int, int, int, int, int, Sequence[int], int]] = []
         self.lighting = bytearray()
         self.nodes: list[Node] = []
@@ -72,14 +73,43 @@ class Bsp:
             self.planes.append((tuple(m), -float(dist), axis))
         return self.plane_index[key]
 
-    def tex(self, name: str, axis: int, flags: int = 0, value: int = 0) -> int:
-        """texture axes for an axial face (Quake II's base axes), one texel per unit"""
+    def tex(self, name: str, axis: int, flags: int = 0, value: int = 0, scale: tuple[float, float] = (1, 1)) -> int:
+        """texture axes for an axial face (Quake II's base axes), one texel per unit; scale: texels per unit along s
+        and t (a face's lightmap is one luxel per 16 texels)"""
         s, t = {2: ((1, 0, 0), (0, -1, 0)), 0: ((0, 1, 0), (0, 0, -1)), 1: ((1, 0, 0), (0, 0, -1))}[axis]
-        key = (name, axis, flags, value)
+        key = (name, axis, flags, value, scale)
         if key not in self.tex_index:
             self.tex_index[key] = len(self.texinfo)
-            self.texinfo.append((s, t, flags, value, name))
+            self.texinfo.append((tuple(c * scale[0] for c in s), tuple(c * scale[1] for c in t), flags, value, name))
         return self.tex_index[key]
+
+    def polygon(
+        self, axis: int, dist: float, side: int, corners: Sequence[Point], *, ti: int, styles: Styles, lightofs: int
+    ) -> int:
+        """a face on the plane coordinate[axis] = dist with its own vertices and edges, wound clockwise seen from the
+        side it faces (side 0: facing +axis, 1: facing -axis). Returns the face number."""
+        corners = list(corners)
+        normal = [0, 0, 0]
+        normal[axis] = 1 if side == 0 else -1
+        e1 = [corners[1][i] - corners[0][i] for i in range(3)]
+        e2 = [corners[2][i] - corners[0][i] for i in range(3)]
+        cross = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
+        if sum(cross[i] * normal[i] for i in range(3)) > 0:
+            corners.reverse()
+        first = len(self.surfedges)
+        base = len(self.verts)
+        n = len(corners)
+        self.verts.extend(corners)
+        for k in range(n):
+            self.edges.append((base + k, base + (k + 1) % n))
+            self.surfedges.append(len(self.edges) - 1)
+        self.faces.append((self.plane(axis, dist), side, first, n, ti, styles, lightofs))
+        return len(self.faces) - 1
+
+    def again(self, face: int) -> int:
+        """another face with the record of `face` (the same vertices, edges, texture, light): returns its number"""
+        self.faces.append(self.faces[face])
+        return len(self.faces) - 1
 
     def face(
         self,
@@ -102,20 +132,6 @@ class Bsp:
             p = [0.0, 0.0, 0.0]
             p[axis], p[a], p[b] = dist, u, v
             corners.append(tuple(p))
-        # Quake II faces are clockwise seen from the side they face
-        normal = [0, 0, 0]
-        normal[axis] = 1 if side == 0 else -1
-        e1 = [corners[1][i] - corners[0][i] for i in range(3)]
-        e2 = [corners[2][i] - corners[0][i] for i in range(3)]
-        cross = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
-        if sum(cross[i] * normal[i] for i in range(3)) > 0:
-            corners.reverse()
-        first = len(self.surfedges)
-        base = len(self.verts)
-        self.verts.extend(corners)
-        for k in range(4):
-            self.edges.append((base + k, base + (k + 1) % 4))
-            self.surfedges.append(len(self.edges) - 1)
         ti = self.tex(texname, axis, flags)
         lightofs = -1
         st = list(styles)
@@ -136,8 +152,7 @@ class Bsp:
                         self.lighting += bytes(min(255, int(c * g)) for c in col)
         else:
             st = [STYLE_NONE] * 4
-        self.faces.append((self.plane(axis, dist), side, first, 4, ti, st, lightofs))
-        return len(self.faces) - 1
+        return self.polygon(axis, dist, side, corners, ti=ti, styles=(st[0], st[1], st[2], st[3]), lightofs=lightofs)
 
     def leaf(self, contents: int, cluster: int, area: int, mins: Vec, maxs: Vec, *, faces: Sequence[int]) -> int:
         first = len(self.leaffaces)
@@ -166,9 +181,14 @@ class Bsp:
         areaportals: Sequence[tuple[int, int]],
         *,
         qbsp: bool = False,
+        fill: Mapping[int, int] | None = None,
+        bspx: Sequence[tuple[bytes, bytes]] = (),
     ) -> bytes:
         """the file; qbsp: the QBSP map layout (32-bit fields, which other Quake II engines and compilers use) for the
-        seven lumps that widen (nodes, leafs, faces, edges, brush sides, leaf faces, leaf brushes), the same values"""
+        seven lumps that widen (nodes, leafs, faces, edges, brush sides, leaf faces, leaf brushes), the same values.
+        fill: lump number to a record count: the lump is filled up to it with copies of its last record (more than
+        65,535 records, which the QBSP layout's indexes reach; a copy of a node or a leaf is the caller's to make
+        harmless). bspx: the lumps of a BSPX directory after the last lump, as (name, data)"""
         node_fmt, leaf_fmt, face_fmt = (
             ("<3i6f2I", "<3i6f4I", "<Iiiii4Bi") if qbsp else ("<3i6h2H", "<ihh6hHHHH", "<Hhihh4Bi")
         )
@@ -179,24 +199,26 @@ class Bsp:
         lumps[1] = b"".join(struct.pack("<3ffi", *n, d, t) for n, d, t in self.planes)
         lumps[2] = b"".join(struct.pack("<3f", *v) for v in self.verts)
         lumps[3] = visibility
-        out = b""
+        records: list[bytes] = []
         for node in self.nodes:
             fl = sorted(node.faces)
             first = fl[0] if fl else 0
             if fl != list(range(first, first + len(fl))):
                 msg = "a node's faces must be consecutive"
                 raise ValueError(msg)
-            out += struct.pack(
-                node_fmt,
-                node.plane,
-                node.children[0],
-                node.children[1],
-                *[bound(v) for v in node.mins],
-                *[bound(v) for v in node.maxs],
-                first,
-                len(fl),
+            records.append(
+                struct.pack(
+                    node_fmt,
+                    node.plane,
+                    node.children[0],
+                    node.children[1],
+                    *[bound(v) for v in node.mins],
+                    *[bound(v) for v in node.maxs],
+                    first,
+                    len(fl),
+                )
             )
-        lumps[4] = out
+        lumps[4] = b"".join(records)
         lumps[5] = b"".join(
             struct.pack("<8fii32si", *s, 0, *t, 0, f, v, n.encode(), -1) for s, t, f, v, n in self.texinfo
         )
@@ -205,13 +227,13 @@ class Bsp:
         )
         lumps[7] = bytes(self.lighting)
         leafbrushes: list[int] = []
-        out = b""
+        records = []
         for k, (c, cl, ar, mn, mx, ff, nf) in enumerate(self.leafs):
             lb = self.leaf_brushes.get(k, [])
             dims = [bound(v) for v in (*mn, *mx)]
-            out += struct.pack(leaf_fmt, c, cl, ar, *dims, ff, nf, len(leafbrushes), len(lb))
+            records.append(struct.pack(leaf_fmt, c, cl, ar, *dims, ff, nf, len(leafbrushes), len(lb)))
             leafbrushes += lb
-        lumps[8] = out
+        lumps[8] = b"".join(records)
         lumps[9] = b"".join(struct.pack(index_fmt, f) for f in self.leaffaces)
         lumps[10] = b"".join(struct.pack(index_fmt, n) for n in leafbrushes)
         lumps[11] = b"".join(struct.pack(edge_fmt, *e) for e in self.edges)
@@ -223,13 +245,37 @@ class Bsp:
         lumps[15] = b"".join(struct.pack(side_fmt, p, 0) for p in self.brushsides)
         lumps[17] = b"".join(struct.pack("<ii", n, f) for n, f in areas)
         lumps[18] = b"".join(struct.pack("<ii", p, a) for p, a in areaportals)
+        counts = [0, len(self.planes), len(self.verts), 0, len(self.nodes), len(self.texinfo), len(self.faces), 0]
+        counts += [len(self.leafs), len(self.leaffaces), len(leafbrushes), len(self.edges), len(self.surfedges)]
+        counts += [len(self.models), len(self.brushes), len(self.brushsides), 0, len(areas), len(areaportals)]
+        for k, count in (fill or {}).items():
+            if not counts[k] or count < counts[k]:
+                msg = f"lump {k} cannot be filled to {count} records"
+                raise ValueError(msg)
+            size = len(lumps[k]) // counts[k]
+            lumps[k] += lumps[k][-size:] * (count - counts[k])
         ofs = 8 + 19 * 8
         head = (b"QBSP" if qbsp else b"IBSP") + struct.pack("<i", 38)
         body = b""
         for lump in lumps:
             head += struct.pack("<ii", ofs + len(body), len(lump))
             body += lump + b"\0" * (-len(lump) % 4)
-        return head + body
+        return head + body + (bspx_directory(len(head) + len(body), bspx) if bspx else b"")
+
+
+def bspx_directory(start: int, lumps: Sequence[tuple[bytes, bytes]]) -> bytes:
+    """a BSPX directory at file offset `start` (the end of the last lump, a multiple of 4): the four bytes BSPX, the
+    count, an entry for each lump (its name zero-padded to BSPX_NAMELEN bytes, its offset, its length), then the lumps'
+    data, each from a multiple of 4"""
+    at = start + 8 + (BSPX_NAMELEN + 8) * len(lumps)
+    entries, data = b"", b""
+    for name, blob in lumps:
+        if len(name) > BSPX_NAMELEN:
+            msg = f"BSPX lump name {name!r} is longer than {BSPX_NAMELEN} bytes"
+            raise ValueError(msg)
+        entries += name.ljust(BSPX_NAMELEN, b"\0") + struct.pack("<ii", at + len(data), len(blob))
+        data += blob + b"\0" * (-len(blob) % 4)
+    return b"BSPX" + struct.pack("<i", len(lumps)) + entries + data
 
 
 Wall = tuple[int, float, bool, Sequence[int]]
@@ -351,13 +397,17 @@ def two_rooms(
     left: str = "wall",
     lit: bool = True,
     qbsp: bool = False,
+    padding: int = 0,
+    bspx: Sequence[tuple[bytes, bytes]] = (),
 ) -> bytes:
     """room A (x 0..256) and room B (x 256..512) in game units (x forward, y left, z up); texset names the textures
     (textures/<texset>/wall, floor, ceil, door, water, glass). left: what the shared wall is left of the doorway:
     "wall", "panes" (two translucent panes: a plain one, and one with the map author's baked-light flag) or "fences"
     (three alpha-tested fences: the first and the last one tile high, the middle one two tiles; the last one's
     texture has a transparent border). lit False: no lighting lump, the faces keep their styles and offset 0 (a map
-    compiled without lighting). qbsp: the file in the QBSP map layout (Bsp.pack)"""
+    compiled without lighting). padding: that many models with no faces before the door, which is then inline model
+    *(1 + padding). qbsp: the file in the QBSP map layout (Bsp.pack); bspx: a BSPX directory of these lumps
+    (Bsp.pack)"""
     b = Bsp()
 
     def tex(n: str) -> str:
@@ -408,6 +458,7 @@ def two_rooms(
     b.leaf_brushes[solid] = [b.brush((0, 0, -16), (512, 256, 0))]
     b.models = [
         ((0, 0, 0), (512, 256, 128), (0, 0, 0), root, 0, world_faces),
+        *[(d0, d1, (0, 0, 0), door_node, world_faces, 0)] * padding,
         (d0, d1, (0, 0, 0), door_node, world_faces, door_faces),
     ]
     # visibility: two clusters that see each other (rows of one byte, no zero runs)
@@ -418,4 +469,185 @@ def two_rooms(
     if not lit:
         b.lighting.clear()
         b.faces = [(p, side, first, n, ti, st, min(0, lo)) for p, side, first, n, ti, st, lo in b.faces]
-    return b.pack(ents, vis, areas, portals, qbsp=qbsp)
+    return b.pack(ents, vis, areas, portals, qbsp=qbsp, bspx=bspx)
+
+
+# ---- maps at the limits the QBSP layout lifts: a deep node tree, many areas, faces of many edges ----
+
+NO_LIGHT: Styles = (STYLE_NONE, STYLE_NONE, STYLE_NONE, STYLE_NONE)  # a face with no lightmap
+LIT: Styles = (0, STYLE_NONE, STYLE_NONE, STYLE_NONE)  # a face with one lightmap, of style 0
+WORLD_EXTENT = 4096  # a map's coordinates stay within this many units of the origin (the game's movement holds no more)
+ONE_CLUSTER = struct.pack("<3i", 1, 12, 13) + bytes([1, 1])  # visibility: one cluster, which sees and hears itself
+START = '{\n"classname" "info_player_start"\n"origin" "64 128 24"\n}\n'
+# each wall of a box room: the axis it lies across, and whether the room is on its front
+ROOM_WALLS = {
+    "floor": (2, True),
+    "ceil": (2, False),
+    "x0": (0, True),
+    "x1": (0, False),
+    "y0": (1, True),
+    "y1": (1, False),
+}
+
+
+def _box_faces(
+    b: Bsp, x0: float, x1: float, *, ends: tuple[bool, bool], styles: Styles, floor_ceil: bool = True
+) -> dict[str, list[int]]:
+    """the faces of a room from x0 to x1 (ROOM_SIZE wide in y, ROOM_HEIGHT high), one face a wall: the floor and the
+    ceiling (unless floor_ceil is False), the walls at y 0 and ROOM_SIZE, and the end walls at x0 and x1 that `ends`
+    asks for; the gen textures"""
+    w, h = ROOM_SIZE, ROOM_HEIGHT
+    fa: dict[str, list[int]] = {}
+    if floor_ceil:
+        fa["floor"] = [b.face(2, 0, 0, (x0, x1, 0, w), "gen/floor", styles=styles)]
+        fa["ceil"] = [b.face(2, h, 1, (x0, x1, 0, w), "gen/ceil", styles=styles)]
+    if ends[0]:
+        fa["x0"] = [b.face(0, x0, 0, (0, w, 0, h), "gen/wall", styles=styles)]
+    if ends[1]:
+        fa["x1"] = [b.face(0, x1, 1, (0, w, 0, h), "gen/wall", styles=styles)]
+    fa["y0"] = [b.face(1, 0, 0, (x0, x1, 0, h), "gen/wall", styles=styles)]
+    fa["y1"] = [b.face(1, w, 1, (x0, x1, 0, h), "gen/wall", styles=styles)]
+    return fa
+
+
+def _box_chain(b: Bsp, fa: dict[str, list[int]], x0: float, x1: float, target: int) -> int:
+    """the chain of nodes of a room's walls (_box_faces), each holding its wall's face, down to target (a node, or
+    -(leaf + 1)); returns its first node"""
+    dist = {"floor": 0, "ceil": ROOM_HEIGHT, "x0": x0, "x1": x1, "y0": 0, "y1": ROOM_SIZE}
+    walls: list[Wall] = [(ROOM_WALLS[n][0], dist[n], ROOM_WALLS[n][1], fs) for n, fs in fa.items()]
+    return _chain(b, walls, target, ((x0, 0, 0), (x1, ROOM_SIZE, ROOM_HEIGHT)))
+
+
+def _new_map(x1: float) -> Bsp:
+    """a map over x 0..x1 with its solid leaf 0, which the walls' chains end in, holding the floor's brush (made first,
+    so that its planes have numbers a 16-bit brush side holds)"""
+    b = Bsp()
+    b.leaf(CONTENTS_SOLID, -1, 0, (0, 0, 0), (0, 0, 0), faces=[])
+    b.leaf_brushes[0] = [b.brush((0, 0, -16), (x1, ROOM_SIZE, 0))]
+    return b
+
+
+def _world(
+    b: Bsp,
+    root: int,
+    x1: float,
+    areas: Sequence[tuple[int, int]],
+    portals: Sequence[tuple[int, int]] = (),
+    *,
+    sky: bool = False,
+    qbsp: bool = False,
+) -> bytes:
+    """the file of a map (_new_map) whose world is the tree from root over x 0..x1, with one cluster and the player
+    start in the first room; sky: the worldspawn names the gen sky"""
+    b.models = [((0, 0, 0), (x1, ROOM_SIZE, ROOM_HEIGHT), (0, 0, 0), root, 0, len(b.faces))]
+    world = '{\n"classname" "worldspawn"\n' + ('"sky" "gen"\n' if sky else "") + "}\n"
+    return b.pack(world + START, ONE_CLUSTER, areas, portals, qbsp=qbsp)
+
+
+def deep_chain(depth: int, *, qbsp: bool = False) -> bytes:
+    """a gen_rooms-sized room whose inside is cut along x by `depth` parallel planes at distinct positions: node i has
+    plane i, its back child a leaf (an empty slab) and its front child node i + 1, the last node's front child the last
+    slab, so the tree is as deep as it has nodes, plus the room's six walls above them. Every slab is in cluster 0 and
+    area 1 and shares one leaf-face range, the room's faces (16-bit leaf-face fields hold); no brushes in the slabs.
+    qbsp: the QBSP map layout"""
+    b = _new_map(ROOM_SIZE)
+    fa = _box_faces(b, 0, ROOM_SIZE, ends=(True, True), styles=LIT)
+    room = sorted(f for fs in fa.values() for f in fs)
+    first = len(b.leaffaces)
+    b.leaffaces += room
+    # the walls' chain first, so that its first node is node 0, the root; it ends in the first cut, or in the one slab
+    root = _box_chain(b, fa, 0, ROOM_SIZE, len(fa) if depth else -2)
+    cuts = [ROOM_SIZE * (i + 1) / (depth + 1) for i in range(depth)]
+    box = (ROOM_SIZE, ROOM_SIZE, ROOM_HEIGHT)
+    nodes = [b.node(0, x, (math.floor(cuts[i - 1]) if i else 0, 0, 0), box, []) for i, x in enumerate(cuts)]
+    edges = [0.0, *cuts, float(ROOM_SIZE)]
+    for i in range(depth + 1):
+        lo, hi = (math.floor(edges[i]), 0, 0), (math.ceil(edges[i + 1]), ROOM_SIZE, ROOM_HEIGHT)
+        b.leafs.append((0, 0, 1, lo, hi, first, len(room)))
+    for i, n in enumerate(nodes):  # slab i is leaf 1 + i
+        front = nodes[i + 1] if i + 1 < depth else -(1 + depth + 1)
+        b.nodes[n].children = [front, -(1 + i + 1)]
+    return _world(b, root, ROOM_SIZE, [(0, 0), (0, 0)], qbsp=qbsp)
+
+
+def many_areas(count: int, *, qbsp: bool = False) -> bytes:
+    """`count` rooms in a row along x, room k in area k + 1, each as wide and high as gen_rooms' and as long as fits
+    the row within WORLD_EXTENT units (ROOM_SIZE at most); each next pair is joined by a doorway in their shared wall
+    (y 96..160, z 0..96) with area portal k + 1 (closed unless a case opens it); the player start at START's x 64, in
+    the room that spans it (the first one only when the rooms are longer than 64 units; on gen_areas, whose rooms are
+    one unit long, room 64, area 65). No lighting (the faces have no lightmap). The walls split the rooms as a balanced
+    tree. qbsp: the QBSP map layout"""
+    if not 0 < count <= WORLD_EXTENT:
+        msg = f"{count} rooms do not fit a row of {WORLD_EXTENT} units"
+        raise ValueError(msg)
+    step = min(ROOM_SIZE, WORLD_EXTENT // count)
+    b = _new_map(step * count)
+    pieces = [(0, 96, 0, ROOM_HEIGHT), (160, ROOM_SIZE, 0, ROOM_HEIGHT), (96, 160, 96, ROOM_HEIGHT)]
+    shared = {
+        k: {side: [b.face(0, step * k, side, r, "gen/wall", styles=NO_LIGHT) for r in pieces] for side in (1, 0)}
+        for k in range(1, count)
+    }
+
+    def build(lo: int, hi: int) -> int:
+        """the tree of rooms lo..hi - 1: a node or -(leaf + 1)"""
+        x0, x1 = step * lo, step * hi
+        if hi - lo == 1:
+            fa = _box_faces(b, x0, x1, ends=(lo == 0, hi == count), styles=NO_LIGHT)
+            seen = [f for fs in fa.values() for f in fs] + shared.get(lo, {}).get(0, []) + shared.get(hi, {}).get(1, [])
+            leaf = b.leaf(0, 0, lo + 1, (x0, 0, 0), (x1, ROOM_SIZE, ROOM_HEIGHT), faces=sorted(seen))
+            return _box_chain(b, fa, x0, x1, -(leaf + 1))
+        mid = (lo + hi) // 2
+        node = b.node(0, step * mid, (x0, 0, 0), (x1, ROOM_SIZE, ROOM_HEIGHT), shared[mid][1] + shared[mid][0])
+        b.nodes[node].children = [build(mid, hi), build(lo, mid)]
+        return node
+
+    root = build(0, count)
+    areas: list[tuple[int, int]] = [(0, 0)]
+    portals: list[tuple[int, int]] = []
+    for k in range(count):
+        links = ([(k, k)] if k else []) + ([(k + 1, k + 2)] if k + 1 < count else [])
+        areas.append((len(links), len(portals)))
+        portals += links
+    return _world(b, root, step * count, areas, portals, qbsp=qbsp)
+
+
+def lightmap_room(columns: int, *, rows: int, qbsp: bool = False) -> bytes:
+    """a gen_rooms-sized room of walls with no lighting whose floor is lit, its lightmap `columns` luxels wide and
+    `rows` high (the floor's texture axes are scaled to give it): the one face of the map with a lightmap of that
+    size, as the original game's renderer sees it. qbsp: the QBSP map layout"""
+    b = _new_map(ROOM_SIZE)
+    side = float(ROOM_SIZE)
+    scale = (16 * (columns - 1) / side, 16 * (rows - 1) / side)
+    corners: list[Point] = [(0.0, 0.0, 0.0), (side, 0.0, 0.0), (side, side, 0.0), (0.0, side, 0.0)]
+    lightofs = len(b.lighting)
+    b.lighting += bytes((160, 160, 160)) * (columns * rows)
+    fa = {
+        "floor": [b.polygon(2, 0, 0, corners, ti=b.tex("gen/floor", 2, scale=scale), styles=LIT, lightofs=lightofs)],
+        "ceil": [b.face(2, ROOM_HEIGHT, 1, (0, ROOM_SIZE, 0, ROOM_SIZE), "gen/ceil", styles=NO_LIGHT)],
+    }
+    fa |= _box_faces(b, 0, ROOM_SIZE, ends=(True, True), styles=NO_LIGHT, floor_ceil=False)
+    room = sorted(f for fs in fa.values() for f in fs)
+    leaf = b.leaf(0, 0, 1, (0, 0, 0), (ROOM_SIZE, ROOM_SIZE, ROOM_HEIGHT), faces=room)
+    root = _box_chain(b, fa, 0, ROOM_SIZE, -(leaf + 1))
+    return _world(b, root, ROOM_SIZE, [(0, 0), (0, 0)], qbsp=qbsp)
+
+
+def polygon_room(edges: int, *, qbsp: bool = False) -> bytes:
+    """a gen_rooms-sized room whose ceiling is one sky face and whose floor is one warped (SURF_WARP) face, each a
+    regular polygon of `edges` edges inside the room's square; the four walls are lit as gen_rooms' are. qbsp: the QBSP
+    map layout"""
+    b = _new_map(ROOM_SIZE)
+    r = ROOM_SIZE / 2
+    turns = [2 * math.pi * i / edges for i in range(edges)]
+    ring = [(r + r * math.cos(a), r + r * math.sin(a)) for a in turns]
+    floor = [(x, y, 0.0) for x, y in ring]
+    ceil = [(x, y, float(ROOM_HEIGHT)) for x, y in ring]
+    fa = {
+        "floor": [b.polygon(2, 0, 0, floor, ti=b.tex("gen/water", 2, SURF_WARP), styles=NO_LIGHT, lightofs=-1)],
+        "ceil": [b.polygon(2, ROOM_HEIGHT, 1, ceil, ti=b.tex("gen/sky", 2, SURF_SKY), styles=NO_LIGHT, lightofs=-1)],
+    }
+    fa |= _box_faces(b, 0, ROOM_SIZE, ends=(True, True), styles=LIT, floor_ceil=False)
+    room = sorted(f for fs in fa.values() for f in fs)
+    leaf = b.leaf(0, 0, 1, (0, 0, 0), (ROOM_SIZE, ROOM_SIZE, ROOM_HEIGHT), faces=room)
+    root = _box_chain(b, fa, 0, ROOM_SIZE, -(leaf + 1))
+    return _world(b, root, ROOM_SIZE, [(0, 0), (0, 0)], sky=True, qbsp=qbsp)

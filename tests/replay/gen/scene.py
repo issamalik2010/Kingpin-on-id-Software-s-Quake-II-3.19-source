@@ -19,12 +19,13 @@ from gen.formats import Vec
 
 RDF_UNDERWATER, RDF_NOWORLDMODEL = 1, 2
 
-# the sizes the host line declares: those of the x86 engine the scenes stand for (client/ref.h; refdef_t up to gun_fov_y
+# the sizes the host line declares: those of the x86 engine the scenes stand for (ref_gl/ref.h; refdef_t up to gun_fov_y
 # and to its end)
-ENTITY_SIZE, REFDEF_RETAIL_SIZE, REFDEF_SIZE, IMPORT_SIZE = 236, 128, 132, 104
+ENTITY_SIZE, REFDEF_RETAIL_SIZE, REFDEF_SIZE, IMPORT_SIZE = 236, 128, 136, 104
 
 Colour = tuple[float, float, float]
 Light = tuple[Vec, Vec, float]
+KpExt = tuple[float, float, float, float]  # a dynamic light's kp_ext
 # origin, colour, alpha and the particle type (0, plain, when left out)
 Particle = tuple[Vec, int, float] | tuple[Vec, int, float, int]
 Lightpaint = tuple[Vec, float, Vec]  # origin, radius, (intensity, red, green, blue)
@@ -205,7 +206,15 @@ class Scene:
     def cvar(self, name: str, value: str) -> None:
         """the engine changes a cvar the renderer holds (between frames)"""
         self.cvars[name] = value
-        self.line(f"cvar {q(name)} {q(value)} value={_value(value)} mod=1")
+        self.line(self.cvar_line(name, value))
+
+    def cvar_line(self, name: str, value: str) -> str:
+        return f"cvar {q(name)} {q(value)} value={_value(value)} mod=1"
+
+    def trace(self) -> None:
+        """the renderer's frame trace over every frame of the scene (r_frametrace, set before the first frame): it
+        writes each frame's counters when the last frame ends. The trace only reads, so the pictures are the same"""
+        self.out.insert(self.out.index("frame 1"), self.cvar_line("r_frametrace", str(self.frame_no)))
 
     def clock(self) -> None:
         ms = int(self.time * 1000)
@@ -270,6 +279,7 @@ class Scene:
         anims: Sequence[AnimRequest] | None = None,
         rdflags: int = 0,
         areabits: str | None = "ff" * 32,
+        areabytes: int | None = None,
         gun_fov_y: float | None = None,
         dt: float = 0.1,
         extra_calls: Sequence[str] = (),
@@ -277,11 +287,13 @@ class Scene:
         flare_dlights: Sequence[Light] = (),
         lightpaints: Sequence[Lightpaint] = (),
         weather: Sequence[Particle] = (),
+        kp_ext: Sequence[KpExt] = (),
         shot: bool = False,
     ) -> None:
         """one frame: view = dict(org, ang, fov_x, fov_y, x, y, w, h, blend); ents: dicts of entity fields; twod:
         x-line texts drawn after RenderFrame, with the q2d data lines of Draw2DQuads before their call; anims: a list of
-        request dicts (SetEntityAnims before RenderFrame) or None"""
+        request dicts (SetEntityAnims before RenderFrame) or None; areabytes: the length the host gives, when not that
+        of areabits; kp_ext: the dlights' kp_ext, in their order (the rest 0)"""
         self.time += dt
         self.frame_no += 1
         self.clock()
@@ -313,12 +325,17 @@ class Scene:
                 f"num_particles={len(particles)} num_weather_particles={len(weather)} "
                 f"num_flare_dlights={len(flare_dlights)} num_lightpaints={len(lightpaints)}"
                 + ("" if self.retail else f" gun_fov_y={f(gun_fov_y if gun_fov_y is not None else v['fov_y'])}")
+                + (
+                    f" areabytes={len(areabits) // 2 if areabytes is None else areabytes}"
+                    if areabits and self.caps & 8  # REFEX_HOST_AREABYTES
+                    else ""
+                )
                 + f" areabits={areabits or '0'} lightstyles=1 entities=1 dlights=1 particles=1 weather_particles=1"
                 " flare_dlights=1 lightpaints=1"
             )
             self.light_styles(styles or {})
             self.entities(ents)
-            self.lights("dl", dlights)
+            self.lights("dl", dlights, kp_ext)
             self.particles("p", particles)
             self.particles("wp", weather)
             self.lights("fl", flare_dlights)
@@ -355,9 +372,10 @@ class Scene:
                 self.line(f"ls {k} rgb={vec((r, g, b))} white={f(max(r, g, b))}")
                 self.ls_sent[k] = st[k]
 
-    def lights(self, tag: str, lights: Sequence[Light]) -> None:
+    def lights(self, tag: str, lights: Sequence[Light], kp_ext: Sequence[KpExt] = ()) -> None:
         for k, d in enumerate(lights):
-            self.line(f"{tag} {k} origin={vec(d[0])} color={vec(d[1])} intensity={f(d[2])} kp_ext=0,0,0,0")
+            ext = ",".join(f(x) for x in kp_ext[k]) if k < len(kp_ext) else "0,0,0,0"
+            self.line(f"{tag} {k} origin={vec(d[0])} color={vec(d[1])} intensity={f(d[2])} kp_ext={ext}")
 
     def particles(self, tag: str, particles: Sequence[Particle]) -> None:
         for k, (origin, colour, alpha, *kind) in enumerate(particles):

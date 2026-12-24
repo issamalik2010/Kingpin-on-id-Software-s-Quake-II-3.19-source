@@ -1206,6 +1206,50 @@ void R_Flash( void )
 	R_PolyBlend ();
 }
 
+#define AREABYTES_ORIGINAL	32	// the original game's area bits: 256 areas
+
+/*
+================
+R_ReadHostRefdef
+
+The host's view definition into one of ours. A host whose refdef_t is shorter than ours (ri.refdef_size) gives zero for
+the fields it does not have
+================
+*/
+void R_ReadHostRefdef (refdef_t *to, const refdef_t *host)
+{
+	int		copy_size = ri.refdef_size;
+
+	if (copy_size < REFDEF_SIZE_RETAIL)
+		copy_size = REFDEF_SIZE_RETAIL;
+	if ((size_t)copy_size >= sizeof (*to))
+		*to = *host;
+	else
+	{
+		memcpy (to, host, copy_size);
+		memset ((byte *)to + copy_size, 0, sizeof (*to) - copy_size);
+	}
+}
+
+/*
+================
+R_CopyRefdef
+
+The host's view definition into r_newrefdef. r_newrefdef.areabytes is then the length of the area bits R_AreaVisible
+reads, by ref_ex.h's rule: the original 32 bytes without REFEX_HOST_AREABYTES or with 0, the host's length above 0, none
+below 0
+================
+*/
+static void R_CopyRefdef (const refdef_t *refdef)
+{
+	R_ReadHostRefdef (&r_newrefdef, refdef);
+
+	if (!(ri.caps & REFEX_HOST_AREABYTES) || !r_newrefdef.areabytes)
+		r_newrefdef.areabytes = AREABYTES_ORIGINAL;
+	else if (r_newrefdef.areabytes < 0)
+		r_newrefdef.areabytes = 0;
+}
+
 /*
 ================
 R_RenderView
@@ -1218,7 +1262,6 @@ void R_RenderView (refdef_t *refdef)
 	static float	last_time;
 	static double	last_clock;
 	float			elapsed;
-	int				copy_size;
 
 	if (r_norefresh->value)
 		return;
@@ -1253,17 +1296,7 @@ void R_RenderView (refdef_t *refdef)
 	last_time = reftime;
 	last_clock = refclock;
 
-	// the host's refdef may be shorter than ours: the fields it does not have are zero
-	copy_size = ri.refdef_size;
-	if (copy_size < REFDEF_SIZE_RETAIL)
-		copy_size = REFDEF_SIZE_RETAIL;
-	if ((size_t)copy_size >= sizeof (r_newrefdef))
-		r_newrefdef = *refdef;
-	else
-	{
-		memcpy (&r_newrefdef, refdef, copy_size);
-		memset ((byte *)&r_newrefdef + copy_size, 0, sizeof (r_newrefdef) - copy_size);
-	}
+	R_CopyRefdef (refdef);
 
 	if (r_newrefdef.num_dlights > MAX_DLIGHTS)
 		r_newrefdef.num_dlights = MAX_DLIGHTS;
@@ -1861,7 +1894,6 @@ qboolean R_Init (void *hinstance, void *hWnd)
 	GL_SetDefaultState();
 
 	GL_InitImages ();
-	Mod_Init ();
 	R_InitParticleTexture ();
 	Draw_InitLocal ();
 	GL_ImageAsyncRegistering (false);
@@ -1900,6 +1932,7 @@ void R_Shutdown (void)
 	RMG_Shutdown ();
 	RM_DrawShutdown ();
 	RW_Shutdown ();
+	LM_Shutdown ();
 	SPR_Shutdown ();
 
 	ri.Con_Printf (glb_stats.buffers ? PRINT_ALL : PRINT_DEVELOPER,
