@@ -57,12 +57,13 @@ cvar_t	*public_server;			// should heartbeats be sent
 
 cvar_t	*sv_reconnect_limit;	// minimum seconds between connect messages
 
-cvar_t	*sv_features;			// kpded2's game-feature extensions (server.h)
+cvar_t	*sv_features;			// kpded2's game features (game/game.h)
 cvar_t	*g_features;
 cvar_t	*g_idle;
 cvar_t	*sv_uptime;
 cvar_t	*sv_compress;
 cvar_t	*sv_snap_nearest;
+cvar_t	*sv_fps;
 static time_t	sv_start_time;	// SV_Init, for sv_uptime
 static unsigned int	sv_randseed;	// SV_Rand's generator: sv_seed, or from the system's random source (SV_Init)
 
@@ -112,7 +113,7 @@ void SV_DropClient (client_t *drop)
 	}
 
 	SV_FreeDownload (drop);
-	SV_AntilagAck (drop->edict, -1);
+	SV_AntilagAck (drop->edict, -1, 0);
 
 	drop->state = cs_zombie;		// become free in a few seconds
 	drop->name[0] = 0;
@@ -425,6 +426,34 @@ void SVC_GetChallenge (void)
 
 /*
 ==================
+SV_ReadConnectWords
+
+kpded2's connect words after the userinfo, and the update rate a client starts at: 10 frames a second. A client that
+sent the word "fps", or the community patch from 1.21p11 on (userinfo "ver"), follows the server's rate commands.
+==================
+*/
+static void SV_ReadConnectWords (client_t *cl, char *userinfo)
+{
+	char	*ver;
+	int		i;
+
+	cl->framediv = SV_BASE_MSEC / svs.frame_msec;
+	ver = Info_ValueForKey (userinfo, "ver");
+	if (!strncmp (ver, "121p", 4) && atoi (ver + 4) >= 11)
+		cl->varfps = true;
+	for (i = 5; i < Cmd_Argc (); i++)
+	{
+		if (!strcmp (Cmd_Argv (i), "snp") && sv_snap_nearest->value)
+			cl->snapfix = true;
+		if (!strncmp (Cmd_Argv (i), "cmp=", 4) && atoi (Cmd_Argv (i) + 4) > 0)
+			cl->compress = true;
+		if (!strcmp (Cmd_Argv (i), "fps"))
+			cl->varfps = true;
+	}
+}
+
+/*
+==================
 SVC_DirectConnect
 
 A connection request that did not come from the master
@@ -539,14 +568,7 @@ gotnewcl:
 	if (rtt > 0 && rtt < RESEND_WAIT_MAX)
 		newcl->spawn_rtt = rtt;
 
-	// kpded2's connect words after the userinfo
-	for (i = 5; i < Cmd_Argc (); i++)
-	{
-		if (!strcmp (Cmd_Argv (i), "snp") && sv_snap_nearest->value)
-			newcl->snapfix = true;
-		if (!strncmp (Cmd_Argv (i), "cmp=", 4) && atoi (Cmd_Argv (i) + 4) > 0)
-			newcl->compress = true;
-	}
+	SV_ReadConnectWords (newcl, userinfo);
 
 	// get the game a chance to reject this connection or modify the userinfo
 	if (!(ge->ClientConnect (ent, userinfo)))
@@ -784,7 +806,7 @@ void SV_GiveMsec (void)
 	int			i;
 	client_t	*cl;
 
-	if (sv.framenum & 15)
+	if (sv.framenum % (1600 / svs.frame_msec))		// every 1600 ms
 		return;
 
 	for (i=0 ; i<maxclients->value ; i++)
@@ -1032,6 +1054,26 @@ static qboolean SV_IdleFrame (void)
 
 /*
 ==================
+SV_GameFramesDue
+
+How many game frames this pass runs: one per frame time that has passed, up to 100 ms of game time. A listen server is
+woken at its client's frame rate, which may be below a game rate above 10 a second; the game keeps its speed. At 10 a
+second it is one frame, as the original server. Demos, pictures and cinematics go by SV_DemoFramesDue.
+==================
+*/
+static int SV_GameFramesDue (void)
+{
+	int		due, most;
+
+	if (sv.state != ss_game || sv_timedemo->value || svs.frame_msec == SV_BASE_MSEC)
+		return SV_DemoFramesDue ();
+	due = 1 + (svs.realtime - (int)sv.time) / svs.frame_msec;
+	most = SV_BASE_MSEC / svs.frame_msec;
+	return due < most ? due : most;
+}
+
+/*
+==================
 SV_Frame
 
 ==================
@@ -1067,11 +1109,11 @@ void SV_Frame (int msec)
 	if (!sv_timedemo->value && svs.realtime < sv.time)
 	{
 		// never let the time get too far off
-		if (sv.time - svs.realtime > SV_FRAME_MSEC)
+		if (sv.time - svs.realtime > svs.frame_msec)
 		{
 			if (sv_showclamp->value)
 				Com_Printf ("sv lowclamp\n");
-			svs.realtime = sv.time - SV_FRAME_MSEC;
+			svs.realtime = sv.time - svs.frame_msec;
 		}
 		NET_Sleep(sv.time - svs.realtime);
 		return;
@@ -1080,17 +1122,18 @@ void SV_Frame (int msec)
 	// update ping based on the last known frame from all clients
 	SV_CalcPings ();
 
-	// give the clients some timeslices
-	SV_GiveMsec ();
-
-	// a demo that plays faster than a message a frame has several frames due: each is run and its message sent, with the
-	// client taking it in before the next goes (the loopback queue holds a few packets). The time not yet played stays.
-	due = SV_DemoFramesDue ();
+	// a demo that plays faster than a message a frame, or a game behind its time, has several frames due: each is run and
+	// its messages sent, with a listen server's client taking them in before the next goes (the loopback queue holds a few
+	// packets). The time not yet played stays.
+	due = SV_GameFramesDue ();
 	realtime = svs.realtime;
 	for (i = 0; i < due; i++)
 	{
-		if (due > 1)
+		if (due > 1 && !dedicated->value)
 			CL_ReadPackets ();
+
+		// give the clients some timeslices
+		SV_GiveMsec ();
 
 		// let everything in the world think and move
 		SV_RunGameFrame ();
@@ -1099,22 +1142,22 @@ void SV_Frame (int msec)
 
 		// send messages back to the clients that had packets read this frame
 		SV_SendClientMessages ();
+		SV_KeepEvents ();
 
-		if (!SV_DemoPlaying () || SV_DemoStopped ())
+		// save the entire world state if recording a serverdemo
+		SV_RecordDemoMessage ();
+
+		// clear teleport flags, etc for next frame
+		SV_PrepWorldFrame ();
+
+		if (sv.state != ss_game && (!SV_DemoPlaying () || SV_DemoStopped ()))
 			break;		// the demo has ended (or waits at its end)
 	}
 	if (due > 1)
 		svs.realtime = realtime < sv.time ? realtime : (int)sv.time;
 
-	// save the entire world state if recording a serverdemo
-	SV_RecordDemoMessage ();
-
 	// send a heartbeat to the master if needed
 	Master_Heartbeat ();
-
-	// clear teleport flags, etc for next frame
-	SV_PrepWorldFrame ();
-
 }
 
 //============================================================================
@@ -1226,6 +1269,8 @@ void SV_UserinfoChanged (client_t *cl)
 	}
 	else
 		cl->rate = 5000;
+	if (cl->rate < SV_FAST_RATE && cl->framediv < SV_BASE_MSEC / svs.frame_msec)
+		SV_SetUpdateRate (cl, 10);
 
 	// msg command
 	// ver command (Kingpin addition: client_version)
@@ -1292,13 +1337,14 @@ void SV_Init (void)
 	net_origin_offset = Cvar_Get ("net_origin_offset", "1", 0);
 	voice_test = Cvar_Get ("voice_test", "1.0", 0);
 
-	// kpded2's game-feature extensions (server.h): what this server has, what the game DLL uses, the game's idle switch
+	// kpded2's game features (game/game.h): what this server has, what the game DLL uses, the game's idle switch
 	sv_features = Cvar_Get ("sv_features", va ("%i", SV_FEATURES), CVAR_NOSET);
 	g_features = Cvar_Get ("g_features", "0", CVAR_NOSET);
 	g_idle = Cvar_Get ("g_idle", "0", CVAR_NOSET);
 	sv_uptime = Cvar_Get ("sv_uptime", "0", 0);
 	sv_compress = Cvar_Get ("sv_compress", "1", 0);			// 1: compressed spawn data for clients that sent "cmp=1" (kpded2)
 	sv_snap_nearest = Cvar_Get ("sv_snap_nearest", "0", 0);	// 1: round the positions of clients that sent "snp" (as kpded2)
+	sv_fps = Cvar_Get ("sv_fps", "10", CVAR_LATCH);			// the game's frame rate, for a game that follows it (kpded2)
 	sv_start_time = time (NULL);
 	sv_randseed = (unsigned int)strtoul (Cvar_Get ("sv_seed", "0", CVAR_NOSET)->string, NULL, 10);
 	if (!sv_randseed)
@@ -1474,7 +1520,7 @@ void SV_GameSpyPlayers (char *out)
 		{
 			Com_sprintf (player, sizeof(player), "\\player_%d\\%s\\frags_%d\\%d\\ping_%d\\%d\\deaths_%d\\%d",
 				count, cl->name, count, cl->edict->client->ps.stats[STAT_FRAGS], count, cl->ping, count, cl->edict->client->ps.stats[22]);
-			if (svs.game_features & GMF_CLIENTTEAM)		// kpded2: the game keeps the player's team in gclient_s (server.h)
+			if (svs.game_features & GMF_CLIENTTEAM)		// kpded2: the game keeps the player's team in gclient_s (game/game.h)
 				Com_sprintf (player + strlen (player), sizeof(player) - (int)strlen (player), "\\team_%d\\%d",
 					count, SV_GCLIENT_EXT (cl->edict)->team);
 			strcat (out, player);

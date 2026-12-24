@@ -680,12 +680,13 @@ void SV_InitGameProgs (qboolean nogame)
 	Cvar_ForceSet ("g_features", "0");
 	ge->Init ();
 
-	// kpded2's game-feature extensions (server.h): the game sets g_features in its Init to the bits it uses
+	// kpded2's game features (game/game.h): the game sets g_features in its Init to the bits it uses
 	svs.game_features = (int)g_features->value & SV_FEATURES;
 	if (svs.game_features)
-		Com_Printf ("Game features:%s%s%s%s\n",
+		Com_Printf ("Game features:%s%s%s%s%s\n",
 			svs.game_features & GMF_CLIENTPOV ? " pov" : "", svs.game_features & GMF_WANT_ALL_DISCONNECTS ? " all-disconnects" : "",
-			svs.game_features & GMF_CLIENTTEAM ? " team" : "", svs.game_features & GMF_CLIENTNOENTS ? " no-entities" : "");
+			svs.game_features & GMF_CLIENTTEAM ? " team" : "", svs.game_features & GMF_CLIENTNOENTS ? " no-entities" : "",
+			svs.game_features & GMF_VARIABLE_FPS ? " variable-fps" : "");
 	if ((int)g_features->value & ~SV_FEATURES)
 		Com_Printf ("Game features not supported by this server: %i\n", (int)g_features->value & ~SV_FEATURES);
 }

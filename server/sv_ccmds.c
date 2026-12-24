@@ -1054,6 +1054,16 @@ void SV_ServerRecord_f (void)
 	//
 	SZ_Init (&buf, (byte *)buf_data, sizeof(buf_data));
 
+	// a game faster than 10 frames a second: the demo names its rate first, one frame per server frame, as the client's
+	// demos do
+	if (svs.frame_msec != SV_BASE_MSEC)
+	{
+		MSG_WriteByte (&buf, svc_stufftext);
+		MSG_WriteString (&buf, va ("\x7fp fps %i\n", SV_SERVER_FPS));
+		MSG_WriteByte (&buf, svc_stufftext);
+		MSG_WriteString (&buf, va ("\x7fp upd %i 1\n", SV_SERVER_FPS));
+	}
+
 	for (i=0 ; i<MAX_CONFIGSTRINGS ; i++)
 		if (sv.configstrings[i][0])
 		{

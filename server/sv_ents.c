@@ -164,9 +164,11 @@ void SV_EmitPacketEntities (client_frame_t *from, client_frame_t *to, sizebuf_t 
 
 		if (newnum == oldnum)
 		{
-			// Kingpin: closeorigin is set unless net_origin_offset is off or this is a periodic full update
+			// Kingpin: closeorigin is set unless net_origin_offset is off or this is a periodic full update (each entity
+			// every 2 s, in a frame on a 100 ms boundary, which every client is sent)
 			int		closeorigin;
-			if (net_origin_offset->value != 0 && (sv.framenum + newnum) % 20 != 0)
+			if (net_origin_offset->value != 0
+				&& (sv.time % SV_BASE_MSEC != 0 || (sv.time / SV_BASE_MSEC + newnum) % 20 != 0))
 				closeorigin = 1;
 			else
 				closeorigin = 0;	// delta update from old position
@@ -486,6 +488,26 @@ static void SV_WriteAreaBits (sizebuf_t *msg, const client_frame_t *frame)
 
 /*
 ==================
+SV_DeltaBaseHeld
+
+The shared ring still holds the entity states of the frame a client would be sent a delta from: no more states were put
+in it since that frame began than it holds. The ring position wraps, so the states are counted (svs.entities_made).
+When it does not, the console says so once a connection (a client can bring it about by acknowledging a frame it was
+never sent).
+==================
+*/
+static qboolean SV_DeltaBaseHeld (client_t *client, const client_frame_t *old)
+{
+	if (svs.entities_made - old->entities_made <= (unsigned)svs.num_client_entities)
+		return true;
+	if (!client->base_lost_told)
+		Com_Printf ("delta base for %s was overwritten: a full frame instead\n", client->name);
+	client->base_lost_told = true;
+	return false;
+}
+
+/*
+==================
 SV_WriteFrameToClient
 ==================
 */
@@ -493,20 +515,23 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 {
 	client_frame_t		*frame, *oldframe;
 	int					lastframe;
+	int					framenum = SV_CLIENT_FRAME (client);	// counted at the client's update rate
 	byte				head[MAX_MSGLEN];
 	int					headsize;
 
-//Com_Printf ("%i -> %i\n", client->lastframe, sv.framenum);
+//Com_Printf ("%i -> %i\n", client->lastframe, framenum);
 	// this is the frame we are creating
-	frame = &client->frames[sv.framenum & UPDATE_MASK];
+	frame = &client->frames[framenum & UPDATE_MASK];
 
 	if (client->lastframe <= 0)
 	{	// client is asking for a retransmit
 		oldframe = NULL;
 		lastframe = -1;
 	}
-	else if (sv.framenum - client->lastframe >= (UPDATE_BACKUP - 3) )
-	{	// client hasn't gotten a good message through in a long time
+	else if ((unsigned)(framenum - client->lastframe) >= (UPDATE_BACKUP - 3)
+		|| !SV_DeltaBaseHeld (client, &client->frames[client->lastframe & UPDATE_MASK]))
+	{	// client hasn't gotten a good message through in a long time (or acknowledged a frame not sent yet),
+		// or the ring no longer holds its delta base
 //		Com_Printf ("%s: Delta request from out-of-date packet.\n", client->name);
 		oldframe = NULL;
 		lastframe = -1;
@@ -518,7 +543,7 @@ void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg)
 	}
 
 	MSG_WriteByte (msg, svc_frame);
-	MSG_WriteLong (msg, sv.framenum);
+	MSG_WriteLong (msg, framenum);
 	MSG_WriteLong (msg, lastframe);	// what we are delta'ing from
 	MSG_WriteByte (msg, client->surpressCount);	// rate dropped packets
 	client->surpressCount = 0;
@@ -692,6 +717,21 @@ void SV_FatPVS (vec3_t org)
 
 /*
 =============
+SV_FrameEvent
+
+The event an entity is sent with in a client's frame: the greater of its event in this server frame and the one the client
+kept from the server frames it was not sent (SV_KeepEvents)
+=============
+*/
+static int SV_FrameEvent (const client_t *client, int e, const edict_t *ent)
+{
+	if (e >= MAX_EDICTS || ent->s.event > client->events[e])
+		return ent->s.event;
+	return client->events[e];
+}
+
+/*
+=============
 SV_BuildClientFrame
 
 Decides which entities are going to be visible to the client, and
@@ -700,7 +740,7 @@ copies off the playerstat and areabits.
 */
 void SV_BuildClientFrame (client_t *client)
 {
-	int		e, i;
+	int		e, i, event;
 	vec3_t	org;
 	edict_t	*ent;
 	edict_t	*clent;
@@ -716,12 +756,8 @@ void SV_BuildClientFrame (client_t *client)
 	if (!clent->client)
 		return;		// not in game yet
 
-#if 0
-	numprojs = 0; // no projectiles yet
-#endif
-
 	// this is the frame we are creating
-	frame = &client->frames[sv.framenum & UPDATE_MASK];
+	frame = &client->frames[SV_CLIENT_FRAME (client) & UPDATE_MASK];
 
 	frame->senttime = svs.realtime; // save it for ping calc later
 
@@ -746,6 +782,7 @@ void SV_BuildClientFrame (client_t *client)
 	// build up the list of visible entities
 	frame->num_entities = 0;
 	frame->first_entity = svs.next_client_entities;
+	frame->entities_made = svs.entities_made;
 
 	// kpded2's GMF_CLIENTNOENTS: the game asked for no entities for this client (a spectator not allowed to watch)
 	if ((svs.game_features & GMF_CLIENTNOENTS) && SV_GCLIENT_EXT (clent)->noents)
@@ -760,8 +797,8 @@ void SV_BuildClientFrame (client_t *client)
 			continue;
 
 		// ignore ents without visible models unless they have an effect
-		if (!ent->s.num_parts && !ent->s.modelindex && !ent->s.effects && !ent->s.sound
-			&& !ent->s.event)
+		event = SV_FrameEvent (client, e, ent);
+		if (!ent->s.num_parts && !ent->s.modelindex && !ent->s.effects && !ent->s.sound && !event)
 			continue;
 
 		// ignore if not touching a PV leaf
@@ -813,11 +850,6 @@ void SV_BuildClientFrame (client_t *client)
 			}
 		}
 
-#if 0
-		if (SV_AddProjectileUpdate(ent))
-			continue; // added as a special projectile
-#endif
-
 		// add it to the circular client_entities array
 		state = &svs.client_entities[svs.next_client_entities];
 		if (ent->s.number != e)
@@ -826,6 +858,7 @@ void SV_BuildClientFrame (client_t *client)
 			ent->s.number = e;
 		}
 		*state = ent->s;
+		state->event = event;
 
 		// don't mark players missiles as solid
 		if (ent->owner == client->edict)
@@ -842,6 +875,45 @@ void SV_BuildClientFrame (client_t *client)
 
 		svs.next_client_entities = (svs.next_client_entities + 1) % svs.num_client_entities;
 		frame->num_entities++;
+	}
+	svs.entities_made += frame->num_entities;
+	memset (client->events, 0, sizeof(client->events));		// the kept events went out with this frame
+}
+
+/*
+==================
+SV_KeepEvents
+
+Each server frame, after the clients due were sent their frames and before the entities' events are cleared: a spawned
+client not due in this frame keeps the greatest event of each entity for its next frame
+==================
+*/
+void SV_KeepEvents (void)
+{
+	int			i, e, num_edicts;
+	client_t	*cl;
+	edict_t		*ent;
+
+	if (svs.frame_msec == SV_BASE_MSEC)
+		return;		// every client is sent every frame
+
+	num_edicts = ge->num_edicts < MAX_EDICTS ? ge->num_edicts : MAX_EDICTS;
+	for (i=0, cl=svs.clients ; i<maxclients->value ; i++, cl++)
+	{
+		if (cl->state != cs_spawned || SV_CLIENT_DUE (cl))
+			continue;
+		if ((svs.game_features & GMF_CLIENTNOENTS) && SV_GCLIENT_EXT (cl->edict)->noents)
+		{	// it is sent no entities: what it kept goes too
+			memset (cl->events, 0, sizeof(cl->events));
+			continue;
+		}
+
+		for (e=1 ; e<num_edicts ; e++)
+		{
+			ent = EDICT_NUM(e);
+			if (ent->inuse && ent->s.event > cl->events[e])
+				cl->events[e] = (byte)ent->s.event;
+		}
 	}
 }
 

@@ -259,7 +259,7 @@ void SV_CheckForSavegame (void)
 	if (!sv.loadgame)
 	{	// coming back to a level after being in a different
 		// level, so run it for ten seconds
-		for (i=0 ; i<100 ; i++)
+		for (i=0 ; i<10000/svs.frame_msec ; i++)
 			ge->RunFrame ();
 	}
 }
@@ -475,6 +475,72 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 	Com_Printf ("-------------------------------------\n");
 }
 
+#define	SV_RING_MAX_BYTES	(256 * 1024 * 1024)		// the most the entity states of the clients' frames may take
+
+// the entity states svs.client_entities holds at fps frames a second: UPDATE_BACKUP frames of 64 a client, times fps / 10
+static int64_t SV_RingEntries (int fps)
+{
+	return (int64_t)maxclients->value * UPDATE_BACKUP * 64 * (fps / 10);
+}
+
+/*
+==============
+SV_CheckFrameRate
+
+Checks sv_fps before the game library reads it and again after its Init: a rate this server does not run at, or one
+whose entity states (svs.client_entities, sized by SV_InitGame for the rate the game runs at) would take more than
+SV_RING_MAX_BYTES, is set to 10
+==============
+*/
+static void SV_CheckFrameRate (void)
+{
+	int		fps;
+	int64_t	bytes;
+
+	svs.frame_msec = SV_BASE_MSEC;
+	fps = 0;
+	if (sv_fps->value >= 10 && sv_fps->value <= SV_FPS_MAX && sv_fps->value == (int)sv_fps->value)
+		fps = (int)sv_fps->value;
+	if (!fps || fps % 10 || 1000 % fps)
+	{
+		Com_Printf ("sv_fps %s is not a rate this server runs at (10, 20, 40, 50 or 100): it runs at 10\n", sv_fps->string);
+		Cvar_ForceSet ("sv_fps", "10");
+		return;
+	}
+	bytes = SV_RingEntries (fps) * (int)sizeof(entity_state_t);
+	if (bytes > SV_RING_MAX_BYTES)
+	{
+		Com_Printf ("sv_fps %i needs %i MB for the frames of %i clients: it runs at 10\n",
+			fps, (int)(bytes / (1024 * 1024)), (int)maxclients->value);
+		Cvar_ForceSet ("sv_fps", "10");
+	}
+}
+
+/*
+==============
+SV_SetFrameRate
+
+The game's frame rate, once its library is loaded: sv_fps for a game that follows it (GMF_VARIABLE_FPS), else 10.
+sv_fps is in the server info while the game runs above 10.
+==============
+*/
+static void SV_SetFrameRate (qboolean nogame)
+{
+	int		fps;
+
+	SV_CheckFrameRate ();		// the game's Init may have set it
+	fps = 10;
+	if (!nogame && sv_fps->value != 10)
+	{
+		if (svs.game_features & GMF_VARIABLE_FPS)
+			fps = (int)sv_fps->value;
+		else
+			Com_Printf ("sv_fps %i: the game does not support it; the server runs at 10\n", (int)sv_fps->value);
+	}
+	svs.frame_msec = 1000 / fps;
+	sv_fps->flags = (sv_fps->flags & ~CVAR_SERVERINFO) | (fps != 10 ? CVAR_SERVERINFO : 0);
+}
+
 /*
 ==============
 SV_InitGame
@@ -538,12 +604,11 @@ void SV_InitGame (qboolean nogame)
 	{
 		Cvar_FullSet ("maxclients", "1", CVAR_SERVERINFO | CVAR_LATCH);
 	}
+	SV_CheckFrameRate ();
 
 	SV_StepClientRand ();
 	svs.spawncount = SV_Rand ();
 	svs.clients = Z_Malloc (sizeof(client_t)*maxclients->value);
-	svs.num_client_entities = maxclients->value*UPDATE_BACKUP*64;
-	svs.client_entities = Z_Malloc (sizeof(entity_state_t)*svs.num_client_entities);
 
 	// init network stuff
 	NET_Config ( (maxclients->value > 1) );
@@ -567,6 +632,9 @@ void SV_InitGame (qboolean nogame)
 
 	// init game
 	SV_InitGameProgs (nogame);
+	SV_SetFrameRate (nogame);
+	svs.num_client_entities = (int)SV_RingEntries (SV_SERVER_FPS);
+	svs.client_entities = Z_Malloc (sizeof(entity_state_t)*svs.num_client_entities);
 	for (i=0 ; i<maxclients->value ; i++)
 	{
 		ent = EDICT_NUM(i+1);

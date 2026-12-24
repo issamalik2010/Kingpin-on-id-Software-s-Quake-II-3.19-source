@@ -44,16 +44,29 @@ static char statusbar[] =
 	"xl 8 yt 64 picn /pics/gen_icon.tga "
 	"if 14 xr -64 yt 40 num 3 14 endif";
 
+// a client as a game lays it out (game.h): ps and ping, which the engine reads, then the game-feature fields; the server
+// writes framerate under GMF_VARIABLE_FPS (and reads pov, team and noents only under bits the stub never sets)
 typedef struct
 {
-	struct gclient_s	base;		// what the engine reads: ps, ping
-	char				name[16];
+	player_state_t		ps;
+	int					ping;
+	gclient_features_t	features;
 } game_client_t;
+_Static_assert (offsetof (game_client_t, ping) == offsetof (struct gclient_s, ping), "ping where the engine reads it");
+_Static_assert (offsetof (game_client_t, features) == offsetof (struct gclient_s, ping) + sizeof (int),
+	"the game-feature fields straight after ping");
+// the hash files' trace lines hold the size the game allocates for its clients (gi TagMalloc)
+_Static_assert (sizeof(game_client_t) == sizeof(struct gclient_s) + 16,
+	"the traces hold the clients' size: gclient_s and 16 bytes");
 
 static game_import_t	gi;
 static game_export_t	ge;
-// what cmdlog told of each client (not in game_client_t: the engine's trace holds the size the game allocates for it)
+// what cmdlog told of each client, and each client's name (not in game_client_t: the engine's trace holds the size the
+// game allocates for it)
 static struct { short forward, side, up; byte buttons; } cmdlast[64];
+static char				names[64][16];
+static int				scene_features;	// the scene's `features N` line: the feature bits the game sets in its Init (0: none)
+static int				features;		// the feature bits the game set in g_features (Game_SetFeatures)
 static int				cmdlog;			// the scene's `cmdlog 1` line: the moves and impulses of the client's commands are told to it and team chat is marked
 static int				guns;			// the scene's `guns 1` line: a client's attack fires a shot (Game_Shoot)
 static byte				attacklast[64];	// each client's buttons at its last command, for guns
@@ -69,6 +82,18 @@ static int				ammo_icon;
 static game_client_t *Client (edict_t *ent)
 {
 	return &clients[ent - edicts - 1];
+}
+
+static char *Name (edict_t *ent)
+{
+	return names[(ent - edicts) & 63];
+}
+
+// GMF_VARIABLE_FPS: `framerate ENT N`, the frames a second the server sends the client, as it wrote them
+static void PrintRate (edict_t *ent)
+{
+	if (features & GMF_VARIABLE_FPS)
+		(gi.dprintf) ("framerate %d %d\n", (int)(ent - edicts), Client (ent)->features.framerate);
 }
 
 // where a client starts: the origin and the move type
@@ -578,7 +603,7 @@ static void Scene_Damage (int argc, char **argv)
 		return;
 	stats[STAT_HEALTH] = 0;
 	ent->client->ps.pmove.pm_type = PM_DEAD;
-	gi.bprintf (PRINT_MEDIUM, "%s was killed by %s\n", Client (ent)->name, Client (by)->name);
+	gi.bprintf (PRINT_MEDIUM, "%s was killed by %s\n", Name (ent), Name (by));
 	by->client->ps.stats[STAT_FRAGS]++;
 }
 
@@ -591,7 +616,7 @@ static void Scene_Respawn (int argc, char **argv)
 	Place (ent);
 	ent->client->ps.stats[STAT_HEALTH] = 100;
 	gi.linkentity (ent);
-	gi.bprintf (PRINT_MEDIUM, "%s respawned\n", Client (ent)->name);
+	gi.bprintf (PRINT_MEDIUM, "%s respawned\n", Name (ent));
 }
 
 // runs one sv line; false when it ends the map
@@ -735,6 +760,23 @@ static qboolean Scene_Run (int argc, char **argv)
 		Scene_Origin (ent, argv + 3);
 		ent->s.event = EV_PLAYER_TELEPORT;
 	}
+	else if (!strcmp (verb, "event"))
+	{
+		Scene_Need (argc, 2, verb);
+		ent = Scene_Entity (argv[3]);
+		ent->inuse = true;
+		ent->s.event = Scene_Int (argv[4], EV_ITEM_RESPAWN, EV_OTHER_TELEPORT);
+		gi.linkentity (ent);
+	}
+	else if (!strcmp (verb, "rates"))
+	{
+		int		i;
+
+		Scene_Need (argc, 0, verb);
+		for (i = 1; i <= maxclients; i++)
+			if (edicts[i].inuse)
+				PrintRate (&edicts[i]);
+	}
 	else if (!strcmp (verb, "idle"))
 	{
 		Scene_Need (argc, 0, verb);
@@ -808,7 +850,7 @@ static void Scene_Load (void)
 	static char	*text;
 	const char	*scene = Host_Scene ();
 	char		*s, *end, line[SCENE_LINE], *argv[MAX_SCENE_ARGS];
-	int			n, frame, last = 0;
+	int			n, argc, frame, last = 0;
 
 	if (text || !scene)
 		return;
@@ -836,7 +878,8 @@ static void Scene_Load (void)
 		if (scene_count == MAX_SCENE_LINES || strlen (s) >= SCENE_LINE)
 			Scene_Error ("too many sv lines, or this one too long:", s);
 		snprintf (line, sizeof(line), "%s", s);
-		if (Scene_Split (line, argv) < 3)
+		argc = Scene_Split (line, argv);
+		if (argc < 3)
 		{
 			Scene_Error ("no frame or no verb:", s);
 			continue;
@@ -844,6 +887,14 @@ static void Scene_Load (void)
 		frame = Scene_Int (argv[1], 0, 100000);
 		if (frame < last)
 			Scene_Error ("its frame is before the line above's:", argv[1]);
+		if (!strcmp (argv[2], "features"))
+		{	// read here, not at its frame: the game sets its features in its Init, before the map is spawned
+			Scene_Need (argc, 1, argv[2]);
+			if (frame)
+				Scene_Error ("features is a line of frame 0:", argv[1]);
+			scene_features = Scene_Flags (argv[3], GMF_VARIABLE_FPS);
+			continue;
+		}
 		last = strcmp (argv[2], "changemap") ? frame : 0;
 		scene_lines[scene_count].text = s;
 		scene_lines[scene_count++].number = n;
@@ -852,17 +903,17 @@ static void Scene_Load (void)
 
 static void Game_ClientUserinfoChanged (edict_t *ent, char *userinfo)
 {
-	game_client_t	*cl = Client (ent);
-	char			skin[MAX_QPATH];
+	char	*name = Name (ent);
+	char	skin[MAX_QPATH];
 
-	snprintf (cl->name, sizeof(cl->name), "%s", Info_ValueForKey (userinfo, "name"));
-	snprintf (skin, sizeof(skin), "%s\\%s", cl->name, Info_ValueForKey (userinfo, "skin"));
+	snprintf (name, sizeof(names[0]), "%s", Info_ValueForKey (userinfo, "name"));
+	snprintf (skin, sizeof(skin), "%s\\%s", name, Info_ValueForKey (userinfo, "skin"));
 	gi.configstring (CS_PLAYERSKINS + (int)(ent - edicts) - 1, skin);
 }
 
 static qboolean Game_ClientConnect (edict_t *ent, char *userinfo)
 {
-	ent->client = &Client (ent)->base;
+	ent->client = (gclient_t *)Client (ent);
 	memset (Client (ent), 0, sizeof(game_client_t));
 	Game_ClientUserinfoChanged (ent, userinfo);
 	return true;
@@ -881,7 +932,8 @@ static void Game_ClientBegin (edict_t *ent)
 	Place (ent);
 	client->ps.fov = 90;
 	gi.linkentity (ent);
-	gi.bprintf (PRINT_HIGH, "%s entered the game\n", Client (ent)->name);
+	gi.bprintf (PRINT_HIGH, "%s entered the game\n", Name (ent));
+	PrintRate (ent);
 }
 
 static void Game_ClientDisconnect (edict_t *ent)
@@ -969,12 +1021,12 @@ static void Game_ClientCommand (edict_t *ent)
 	int		i;
 
 	if (!strcmp (cmd, "say") || !strcmp (cmd, "say_team"))
-		gi.bprintf (PRINT_CHAT, "%s%s: %s\n", cmdlog && cmd[3] == '_' ? "(team) " : "", Client (ent)->name, gi.args ());
+		gi.bprintf (PRINT_CHAT, "%s%s: %s\n", cmdlog && cmd[3] == '_' ? "(team) " : "", Name (ent), gi.args ());
 	else if (!strcmp (cmd, "players"))
 	{
 		for (i = 1; i <= maxclients; i++)
 			if (edicts[i].inuse)
-				gi.cprintf (ent, PRINT_HIGH, "%d %s\n", i, Client (&edicts[i])->name);
+				gi.cprintf (ent, PRINT_HIGH, "%d %s\n", i, Name (&edicts[i]));
 	}
 	else
 		gi.cprintf (ent, PRINT_HIGH, "Unknown command \"%s\"\n", cmd);
@@ -988,7 +1040,7 @@ static void Game_SpawnEntities (char *mapname, char *entities, char *spawnpoint)
 	gi.FreeTags (TAG_LEVEL);
 	memset (edicts, 0, ge.max_edicts * sizeof(edict_t));
 	for (i = 0; i < maxclients; i++)
-		edicts[i + 1].client = &clients[i].base;
+		edicts[i + 1].client = (gclient_t *)&clients[i];
 	edicts[0].inuse = true;
 	edicts[0].solid = SOLID_BSP;
 	snprintf (text, sizeof(text), "%d", maxclients);
@@ -1059,9 +1111,26 @@ static void Game_RunFrame (void)
 	gi.linkentity (mover);
 }
 
+// the feature bits of the scene's features line that the server offers in sv_features go into g_features; with none,
+// g_features stays as the server set it
+static void Game_SetFeatures (void)
+{
+	char	text[16];
+
+	features = scene_features;
+	if (features)
+		features &= (int)gi.cvar ("sv_features", "0", 0)->value;
+	if (!features)
+		return;
+	snprintf (text, sizeof(text), "%d", features);
+	gi.cvar_forceset ("g_features", text);
+}
+
 static void Game_Init (void)
 {
 	maxclients = (int)gi.cvar ("maxclients", "1", 0)->value;
+	Scene_Load ();
+	Game_SetFeatures ();
 	cmdlog = 0;
 	guns = 0;
 	memset (attacklast, 0, sizeof(attacklast));
@@ -1071,7 +1140,6 @@ static void Game_Init (void)
 	clients = gi.TagMalloc (maxclients * sizeof(game_client_t), TAG_GAME);
 	ge.edicts = edicts;
 	ge.num_edicts = maxclients + 1;
-	Scene_Load ();
 }
 
 static void Game_Shutdown (void)

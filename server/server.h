@@ -40,7 +40,10 @@ typedef enum {
 // some qc commands are only valid before the server has finished
 // initializing (precache commands, static sounds / objects, etc)
 
-#define	SV_FRAME_MSEC	100		// a game frame: sv.time is sv.framenum * SV_FRAME_MSEC (demos play at their own rate)
+#define	SV_BASE_MSEC	100		// a frame of the original server, 10 a second: every client's interval until it asks for
+								// more, and a demo's unless it says otherwise
+#define	SV_FPS_MAX		100		// sv_fps runs at 10, 20, 40, 50 or 100 (a multiple of 10 that divides 1000)
+#define	SV_FAST_RATE	15000	// a client whose rate is below this is sent 10 frames a second (kpded2)
 
 /* Quake II 3.19's server_t, with Kingpin's object-bounds cache at the end */
 typedef struct
@@ -50,7 +53,7 @@ typedef struct
 	qboolean	attractloop;		// running cinematics and demos for the local system only
 	qboolean	loadgame;			// client begins should reuse existing entity
 
-	unsigned	time;				// always sv.framenum * SV_FRAME_MSEC in a game
+	unsigned	time;				// always sv.framenum * svs.frame_msec in a game
 	int			framenum;
 
 	char		name[MAX_QPATH];			// map name, or cinematic name
@@ -109,7 +112,7 @@ typedef enum
 	spawn_begin			// the last datagram of them is written: it ends in cmd begin
 } spawn_stage_t;
 
-/* as Quake II 3.19 */
+/* as Quake II 3.19, with entities_made */
 typedef struct
 {
 	int					areabytes;
@@ -117,6 +120,7 @@ typedef struct
 	player_state_t		ps;
 	int					num_entities;
 	int					first_entity;		// into the circular sv_packet_entities[]
+	unsigned			entities_made;		// svs.entities_made when this frame was built (SV_DeltaBaseHeld)
 	int					senttime;			// for ping calculations
 } client_frame_t;
 
@@ -175,6 +179,12 @@ typedef struct client_s
 	int				spawn_next;			// the next configstring or baseline it sends
 	int				spawn_sent;			// curtime when the datagram of spawn data now unacknowledged went out; 0: not timed
 	int				spawn_rtt;			// milliseconds from a datagram of spawn data to its acknowledgement, smoothed; 0: not known
+	qboolean		varfps;				// connect word "fps", or userinfo ver 121p11 or later (kpded2): it follows "\x7Fp fps" / "upd"
+	qboolean		rate_told;			// "\x7Fp fps" (or the note for a client without varfps) went out on this connection
+	qboolean		base_lost_told;		// SV_DeltaBaseHeld's console line was printed for this connection
+	int				framediv;			// server frames per frame it is sent: its rate is the server's / framediv (at least 1)
+	int				oldacks;			// changes of its acknowledged frame in a row to one older than the window (SV_AckFrame)
+	byte			events[MAX_EDICTS];	// the greatest event of each entity in the server frames since its last frame (SV_KeepEvents)
 } client_t;
 
 // a client can leave the server in one of four ways:
@@ -210,9 +220,10 @@ typedef struct
 											// used to check late spawns
 
 	client_t	*clients;					// [maxclients->value];
-	int			num_client_entities;		// maxclients->value*UPDATE_BACKUP*MAX_PACKET_ENTITIES
+	int			num_client_entities;		// maxclients->value*UPDATE_BACKUP*64, times the frame rate / 10
 	int			next_client_entities;		// next client_entity to use, wrapped below num_client_entities
 	entity_state_t	*client_entities;		// [num_client_entities]
+	unsigned	entities_made;				// entity states put in client_entities since the server started (unsigned: differences survive a wrap)
 
 	int			last_heartbeat;
 
@@ -224,27 +235,20 @@ typedef struct
 	byte		demo_multicast_buf[MAX_MSGLEN];
 
 	int			game_features;			// kpded2's game-feature extensions the game DLL asked for (g_features AND SV_FEATURES)
+	int			frame_msec;				// a game frame: 1000 / the rate SV_InitGame chose (SV_BASE_MSEC until it chooses, and without a game)
 } server_static_t;
 
-/*
-kpded2's game-feature extensions: a game DLL reads sv_features (the bits a server has) and sets g_features (cvar_forceset, in its Init) to
-the bits it uses. The numbers are kpded2's. A game that sets a bit promises the gclient_s fields below directly after ping; game/game.h is
-the interface of the original game DLL and does not list them, so the server reads them through this view, and only under the bit.
-*/
-#define GMF_CLIENTPOV				1		// gclient_s.pov: the client index whose eyes this client looks through; that player's model is hidden from it
-#define GMF_WANT_ALL_DISCONNECTS	8		// ClientDisconnect also for clients that never entered the game (or were between levels)
-#define GMF_CLIENTTEAM				0x100	// gclient_s.team: the player's team, in the server browser's player list
-#define GMF_CLIENTNOENTS			0x200	// gclient_s.noents: send this client no entities (and no positioned sounds or effects)
-#define SV_FEATURES		(GMF_CLIENTPOV | GMF_WANT_ALL_DISCONNECTS | GMF_CLIENTTEAM | GMF_CLIENTNOENTS)
+#define SV_CLIENT_FRAME(cl)	(sv.framenum / (cl)->framediv)		// the number of the frame a client is sent now: counted at its rate
+#define SV_CLIENT_MSEC(cl)	((cl)->framediv * svs.frame_msec)	// ms between the frames it is sent
+#define SV_CLIENT_FPS(cl)	(1000 / SV_CLIENT_MSEC (cl))		// the frames a second it is sent
+#define SV_SERVER_FPS		(1000 / svs.frame_msec)				// the game's frames a second
+#define SV_CLIENT_DUE(cl)	(sv.framenum % (cl)->framediv == 0)	// it is sent a frame in this server frame
 
-typedef struct
-{
-	struct gclient_s	base;
-	int				pov;				// GMF_CLIENTPOV: client index, -1 none
-	int				team;				// GMF_CLIENTTEAM
-	qboolean		noents;				// GMF_CLIENTNOENTS
-} sv_gclient_ext_t;
-#define SV_GCLIENT_EXT(ent)	((sv_gclient_ext_t *)(ent)->client)
+// the game features this server has (game/game.h), offered in sv_features
+#define SV_FEATURES		(GMF_CLIENTPOV | GMF_WANT_ALL_DISCONNECTS | GMF_CLIENTTEAM | GMF_CLIENTNOENTS | GMF_VARIABLE_FPS)
+
+// a client's game-feature fields (game/game.h): straight after ping in the game's gclient_s; used only under their bits
+#define SV_GCLIENT_EXT(ent)	((gclient_features_t *)((byte *)(ent)->client + offsetof (gclient_t, ping) + sizeof (int)))
 
 //=============================================================================
 
@@ -274,6 +278,7 @@ extern	cvar_t		*g_idle;				// set to 1 by the game DLL: suspend the game while t
 extern	cvar_t		*sv_compress;			// 1: the spawn data of a client that sent "cmp=1" is compressed
 extern	cvar_t		*sv_snap_nearest;		// 1: positions of clients that sent "snp" are rounded to the nearest eighth
 extern	cvar_t		*sv_uptime;				// 1: the server's uptime in the server browser replies
+extern	cvar_t		*sv_fps;				// the game's frame rate (SV_InitGame)
 
 extern	client_t	*sv_client;
 extern	edict_t		*sv_player;
@@ -365,7 +370,7 @@ qboolean SV_DemoWait (void);
 void SV_AntilagInit (void);				// SV_Init
 void SV_AntilagClear (void);			// SV_ClearWorld: a new level or a loadgame
 void SV_AntilagRecord (void);			// after each game frame
-void SV_AntilagAck (edict_t *player, int acked);	// a move: its acknowledged frame's time, -1 none
+void SV_AntilagAck (edict_t *player, int acked, int interval);	// a move: its acknowledged frame's time (-1 none) and the ms between that client's frames
 void SV_AntilagThink (edict_t *player, int msec);	// before each command runs
 qboolean SV_AntilagBegin (edict_t *shooter, const vec3_t start, const vec3_t mins, const vec3_t maxs, int contentmask);	// true: players moved
 void SV_AntilagEnd (trace_t *trace);	// after a trace Begin returned true for
@@ -385,6 +390,7 @@ void SV_Nextserver (void);
 void SV_ExecuteClientMessage (client_t *cl);
 void SV_PushSpawn (client_t *cl);
 int  SV_ResendWait (const client_t *cl);		// milliseconds without a datagram after which an unacknowledged reliable datagram is sent again
+void SV_SetUpdateRate (client_t *cl, int want);	// the highest rate the server offers up to want (10 below SV_FAST_RATE)
 
 // sv_deflate.c
 int SV_Deflate (const byte *in, int inlen, byte *out, int outmax);
@@ -404,6 +410,7 @@ void SV_RecordDemoMessage (void);
 void SV_BuildClientFrame (client_t *client);
 void SV_SizeFrameBuffers (void);		// sizes the frames' area bits and the merged visibility row from the loaded map
 void SV_FreeFrameBuffers (void);		// frees them (SV_Shutdown)
+void SV_KeepEvents (void);		// each server frame, before the events are cleared: a client not due keeps them
 
 
 void SV_Error (char *error, ...) KP_PRINTF (1, 2);

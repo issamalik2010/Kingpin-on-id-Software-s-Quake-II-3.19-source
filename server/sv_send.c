@@ -451,7 +451,7 @@ qboolean SV_SendClientDatagram (client_t *client)
 	Netchan_Transmit (&client->netchan, msg.cursize, msg.data);
 
 	// record the size for rate estimation
-	client->message_size[sv.framenum % RATE_MESSAGES] = msg.cursize;
+	client->message_size[SV_CLIENT_FRAME (client) % RATE_MESSAGES] = msg.cursize;
 
 	return true;
 }
@@ -501,7 +501,7 @@ qboolean SV_RateDrop (client_t *c)
 	if (total > c->rate)
 	{
 		c->surpressCount++;
-		c->message_size[sv.framenum % RATE_MESSAGES] = 0;
+		c->message_size[SV_CLIENT_FRAME (c) % RATE_MESSAGES] = 0;
 		return true;
 	}
 
@@ -579,8 +579,8 @@ void SV_SendClientMessages (void)
 			Netchan_Transmit (&c->netchan, msglen, msgbuf);
 		else if (c->state == cs_spawned)
 		{
-			// don't overrun bandwidth
-			if (SV_RateDrop (c))
+			// not one of its frames (its multicasts wait in its datagram), or over its rate
+			if (!SV_CLIENT_DUE (c) || SV_RateDrop (c))
 				continue;
 
 			SV_SendClientDatagram (c);
