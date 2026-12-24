@@ -109,14 +109,17 @@ class Shot:
 class Hashes:
     env: str | None = None
     shots: dict[int, Shot] = field(default_factory=dict)
+    results: list[str] = field(default_factory=list)  # what a scene's calls gave, as text (entity pose calls)
 
 
 def read_hashes(text: str) -> Hashes:
-    """the env line and the shots of a hash file (or of a play's shots.txt)"""
+    """the env line, the shots and the result lines of a hash file (or of a play's shots.txt)"""
     out = Hashes()
     for line in text.splitlines():
         if line.startswith("env "):
             out.env = line
+        elif line.startswith("result "):
+            out.results.append(line)
         m = re.match(r"shot (\d+) (\d+x\d+) frame=(\S+) tiles=(\S+)", line)
         if m:
             out.shots[int(m.group(1))] = Shot(size=m.group(2), frame=m.group(3), tiles=m.group(4))
@@ -131,6 +134,11 @@ def compare(ref: Hashes, play: Hashes) -> tuple[list[str], int]:
     if play.env != ref.env:
         lines.append(f"the hash file's environment: {ref.env}")
         lines.append(f"this play's environment:     {play.env}")
+    if play.results != ref.results:
+        lines.append("the results of the calls differ:")
+        lines += [f"  hash file: {r}" for r in ref.results]
+        lines += [f"  this play:  {r}" for r in play.results]
+        fails += 1
     for n in sorted(play.shots.keys() - ref.shots.keys()):
         lines.append(f"frame {n}: not in the hash file")
         fails += 1
@@ -177,6 +185,7 @@ class Play:
     options: list[str]
     env: dict[str, str]
     twins: bool = False  # the retail game is the scratch copy whose pak1.pak holds the maps' QBSP twins
+    played: set[str] = field(default_factory=set)  # the scenes this run has played and passed, in play.out
 
 
 def kpreplay(play: Play, args: list[str], out: Path) -> tuple[int, str, str]:
@@ -300,6 +309,24 @@ def scene_checks(spec: SceneSpec, out: Path, log: str) -> str:
     return check_logs(spec, log) or counts or check_same(spec, read_hashes(read_text(out / "shots.txt")))
 
 
+def same_frames(play: Play, frames: Hashes, hashfile: Path, other: str) -> str:
+    """what differs between a play's frames and those of the scene they must equal ("" when nothing): the frames of
+    that scene's play in this run, else of its hash file"""
+    if other in play.played:
+        text = read_text(play.out / other / "shots.txt")
+    else:
+        text = read_text(hashfile.with_name(f"{other}.refhash"))
+    ref = read_hashes(text).shots
+    if not ref:
+        return f"no frames of {other} to compare with"
+    if sorted(ref) != sorted(frames.shots):
+        return f"frames {sorted(frames.shots)}, {other} has {sorted(ref)}"
+    for n, x in sorted(frames.shots.items()):
+        if (x.size, x.frame) != (ref[n].size, ref[n].frame):
+            return f"frame {n} differs from {other}'s"
+    return ""
+
+
 def play_picture(
     play: Play, args: list[str], out: Path, hashfile: Path, frames: list[int], *, spec: SceneSpec
 ) -> tuple[str, str, str]:
@@ -314,6 +341,9 @@ def play_picture(
     why = refusals(log, spec.refuses) or scene_checks(spec, out, log)
     if not why and spec.game == "retail":
         why = twins_pak_unread(play, log)
+    if not why and spec.same_as:
+        why = same_frames(play, read_hashes(read_text(out / "shots.txt")), hashfile, spec.same_as)
+        why = f"{'not blessed: ' if play.bless else ''}{why}" if why else ""
     if why:
         return FAIL, why, text
     if play.bless:
@@ -478,6 +508,8 @@ def cmd_play(a: argparse.Namespace) -> int:
         t = time.time()
         status, why, text_out = play_scene(play, spec)
         results.append(status)
+        if status == OK:
+            play.played.add(spec.name)
         kind, text = expectation(spec)
         label = f"{kind} {text}" if text else kind
         print(f"{status:<4} {spec.group:<10} {spec.name:<38} {label:<22} {time.time() - t:5.2f} s  {why}", flush=True)

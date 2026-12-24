@@ -62,6 +62,10 @@ ASSETS = "example_assets"  # the first module's command: the length, origin and 
 REASSEMBLE = "example_reassemble"  # the first module's command: KP_AssetSourcesReassemble; says what it returned
 REFUSE = "example_refuse"  # the first module's command: asks for a reassembly once from each place it names
 REFUSED = "example refused "  # the module's line for a reassembly it asked for from one of those places
+POSE = "example pose "  # the module's lines about the entity pose data: not calls
+# what the example does in a map registration: a binding for the model as the renderer says it is, which is kept, and
+# one for another handle, which is refused (its scene calls are a link check: the demo builds no scene)
+POSE_MAP = ["binding 1", "stale 0"]
 # upstream's line for each refusal: the state the call was made in
 REFUSAL = {
     "mapregistering": "asset sources: a reassembly is refused during a map registration",
@@ -121,16 +125,30 @@ def unknown(lines: list[str]) -> bool:
     return any("Unknown command" in line and COMMAND in line for line in lines)
 
 
+def tagged(lines: list[str]) -> list[str]:
+    """what the modules printed after the tag, in order"""
+    return [line[line.index(TAG) + len(TAG) :].strip() for line in lines if TAG in line]
+
+
 def calls(lines: list[str]) -> list[str]:
     """the recorded calls, in order (the module's lines about the reassemblies it was refused are not calls)"""
-    found = [line[line.index(TAG) + len(TAG) :].strip() for line in lines if TAG in line]
-    return [c for c in found if not c.startswith(REFUSED)]
+    return [c for c in tagged(lines) if not c.startswith((REFUSED, POSE))]
+
+
+def pose_problem(lines: list[str], modules: list[str]) -> str | None:
+    """None when the example module's lines about the entity pose data are those of a map registered once (its binding
+    kept, a stale one refused); a build without modules prints none"""
+    got = [c[len(POSE) :] for c in tagged(lines) if c.startswith(POSE)]
+    if not modules:
+        return None if not got else "a build without modules printed " + " | ".join(got)
+    if got != POSE_MAP:
+        return f"entity pose lines: want {' | '.join(POSE_MAP)}, got " + " | ".join(got)
+    return None
 
 
 def refusals(lines: list[str]) -> list[str]:
     """the places the first module asked for a reassembly from, each with what the call returned, in order"""
-    found = [line[line.index(TAG) + len(TAG) :].strip() for line in lines if TAG in line]
-    return [c[len(REFUSED) :] for c in found if c.startswith(REFUSED)]
+    return [c[len(REFUSED) :] for c in tagged(lines) if c.startswith(REFUSED)]
 
 
 def refusal_problem(lines: list[str], places: list[str]) -> str | None:
@@ -433,6 +451,7 @@ def engine(a: argparse.Namespace, modules: list[str]) -> int:
     problem = (
         frame_problem(log_lines, modules)
         or layer_problem(log_lines, modules)
+        or pose_problem(lines, modules)
         or refusal_problem(lines, places)
         or sources_problem(log_lines, modules, ENGINE_SOURCES)
     )

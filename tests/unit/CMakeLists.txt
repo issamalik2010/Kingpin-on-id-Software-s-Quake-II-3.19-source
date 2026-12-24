@@ -52,3 +52,8 @@ kp_unit_test(kpscreen ../../client/kpscreen.c)
 kp_unit_test(kpassets ../../qcommon/kpassets.c)
 kp_unit_test(svext ../../server/sv_ext.c)
 kp_unit_test(lagcore ../../server/sv_lagcore.c)
+kp_unit_test(kppose ../../client/kppose.c)
+
+# the entity pose data's pure renderer files (rposecore: the checks and the posing; rposejoin: where the pieces join)
+kp_unit_test(rposecore ../../ref_gl/gl_rposecore.c)
+kp_unit_test(rposejoin ../../ref_gl/gl_rposejoin.c)
