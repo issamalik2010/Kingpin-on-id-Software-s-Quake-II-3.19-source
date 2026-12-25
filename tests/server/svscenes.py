@@ -333,6 +333,10 @@ class Scenario:
         """client number is not held to being sent a datagram in every ten server frames"""
         self.expects.append(f"expect {number} gaps")
 
+    def expect_rate(self, number: int, rate: int, time: int) -> None:
+        """the server's rate for client number is rate at that time"""
+        self.expects.append(f"expect {number} rate {rate} at {time}")
+
     def expect_suppressed(self, number: int) -> None:
         """the server suppressed the frames to client number (its rate was too low) at some time"""
         self.expects.append(f"expect {number} suppressed")
@@ -1166,6 +1170,31 @@ def rate() -> Scenario:
 
 
 @scenario
+def maxrate_suppressed() -> Scenario:
+    """The rate scenario with both clients at the default rate, which lets its twenty moving entities through (as its
+    second client shows): two seconds in, the operator sets sv_maxrate 1000, and when the entities appear half a
+    second later the server suppresses frames to both, their rates held to 1000."""
+    s = new(maxrate_suppressed, 8000)
+    s.client(500).move(7000)
+    s.client(700).move(7000)
+    s.op(2000, "sv_maxrate 1000")
+    for i in range(20):
+        s.sv(25, "spawn", s.first + i, BOX, 100 + 10 * i, 64, 0)
+        s.sv(25, "glide", s.first + i, 0, 4, 0, 0, 10, 0, 100)
+    s.expect(1, "spawned", 7500)
+    s.expect(2, "spawned", 7500)
+    for n in (1, 2):
+        s.expect_rate(n, 15000, 1900)
+        s.expect_rate(n, 1000, 2100)
+        s.expect_rate(n, 1000, 7500)
+    s.expect_suppressed(1)
+    s.expect_suppressed(2)
+    s.expect_gaps(1)
+    s.expect_gaps(2)
+    return s
+
+
+@scenario
 def reliable_overflow() -> Scenario:
     """The game prints forty long lines to one client in one frame, more than a reliable message holds: the server
     drops that client and the other stays."""
@@ -1421,6 +1450,52 @@ def fps_rate_lowered() -> Scenario:
 
 
 @scenario
+def maxrate_fps() -> Scenario:
+    """A server at 40 frames a second whose operator caps every client's rate with sv_maxrate 10000 on its command line,
+    and a client that follows it with the default rate of 25000: it is held to 10000, below the 15000 that more than 10
+    updates a second need, so it is sent 10 a second although it asks for 40. The operator then sets sv_maxrate 0: the
+    first client's rate is 15000 again (it is sent 10 a second until it asks again), and a second client that joins
+    after that is sent 40 a second; the game is told each rate."""
+    s = fast_server(maxrate_fps, 6000)
+    s.set("sv_maxrate", "10000")
+    s.client(500, options=("fps",)).move(5000)
+    s.client(3000, options=("fps",)).move(2500)
+    s.op(2500, "sv_maxrate 0")
+    s.sv(at(50, FAST), "rates")
+    s.expect_con("framerate 1 10")
+    s.expect_no_con("framerate 1 40")
+    s.expect_con("framerate 2 40")
+    s.expect_rate(1, 10000, 2400)
+    s.expect_rate(1, 15000, 2600)
+    s.expect_rate(2, 15000, 5500)
+    s.expect(1, "spawned", 5500)
+    s.expect(2, "spawned", 5500)
+    return s
+
+
+@scenario
+def maxrate_lowered() -> Scenario:
+    """A server at 40 frames a second and a client sent 40 updates a second (the connect word fps) at the default rate
+    of 25000, when the operator sets sv_maxrate 10000 in the game: its rate is held to 10000, below the 15000 that more
+    than 10 updates a second need, so it is moved to 10 a second at once, and the game is told so. The client then
+    states its rate of 25000 again, and it is still held to 10000."""
+    s = fast_server(maxrate_lowered, 6000)
+    c = s.client(500, options=("fps",))
+    c.move(3000)
+    c.info()
+    c.move(1500)
+    s.op(3000, "sv_maxrate 10000")
+    s.sv(at(50, FAST), "rates")
+    s.expect_con("framerate 1 40")
+    s.expect_con("framerate 1 10")
+    s.expect_rate(1, 15000, 2900)
+    s.expect_rate(1, 10000, 3100)
+    s.expect_rate(1, 10000, 5500)
+    s.expect(1, "spawned", 5500)
+    return s
+
+
+@scenario
 def fps_stale_acks() -> Scenario:
     """A server at 40 frames a second and a client sent 40 updates a second whose datagrams from the server arrive
     900 ms late from the 80th on: the frames it acknowledges are older than the 16 the server keeps, so every frame it
@@ -1528,6 +1603,38 @@ def kpnp_fps40() -> Scenario:
     walk(s.client(700, options=("fps=20",)), [(1000, 0, 30, 0, 0), (1000, 180, 30, 0, 0)], 5000)
     s.expect_con("framerate 3 20")
     s.expect(3, "spawned", 5500)
+    return s
+
+
+@scenario
+def kpnp_maxrate() -> Scenario:
+    """sv_maxrate caps what a KPNP client is sent through its snapshot interval, as the library paces it to the rate it
+    states: on a server at 40 frames a second started with sv_maxrate 5000, client 1 states 40000 and client 2 states
+    4000, and both are given 10 snapshots a second (a cap below 15000, as for protocol 32), whose bytes stay under the
+    cap when forty-eight turning entities appear. The operator lifts the cap, and both are given their own interval
+    again, a tick. Once client 2 has left the operator sets sv_maxrate 100, which reads as 2500, the least a KPNP peer
+    reads: client 1 is given 10 snapshots a second, and after a second whose bytes pass the cap, fewer."""
+    s = fast_server(kpnp_maxrate, 9000)
+    s.set("sv_kpnp", "1")
+    s.set("sv_maxrate", "5000")
+    s.client(500, 8500, options=("kpnp", "rate=40000")).move(7500)
+    s.client(600, 6000, options=("kpnp", "rate=4000")).move(5000)
+    for i in range(48):
+        s.sv(at(25, FAST), "spawn", s.first + i, BOX, 24 + 28 * (i % 8), 24 + 40 * (i // 8), 0)
+        s.sv(at(25, FAST), "glide", s.first + i, 0, 0, 0, 5, 7, 3, 1000)
+    s.op(5000, "sv_maxrate 0")
+    s.op(6500, "sv_maxrate 100")
+    s.expect_conn(1, "kpnp.snap_cap", "client=bot01", "stated=40000 cap=5000 sent=0 interval_us=100000")
+    s.expect_conn(1, "kpnp.snap_cap", "client=bot01", "stated=40000 cap=0 sent=0 interval_us=25000")
+    s.expect_conn(1, "kpnp.snap_cap", "client=bot01", "stated=40000 cap=2500 sent=0 interval_us=100000")
+    s.expect_conn(1, "kpnp.snap_cap", "client=bot01", "stated=40000 cap=2500 sent=", "interval_us=150000")
+    s.expect_conn(1, "kpnp.closed", "client=bot01", "cap_interval_us=150000 ")
+    s.expect_left(1)
+    s.expect_conn(2, "kpnp.snap_cap", "client=bot02", "stated=4000 cap=5000 sent=0 interval_us=100000")
+    s.expect_conn(2, "kpnp.snap_cap", "client=bot02", "stated=4000 cap=0 sent=0 interval_us=25000")
+    s.expect_conn(2, "kpnp.closed", "client=bot02", "cap_interval_us=100000 ")
+    s.expect_gaps(1)
+    s.expect_gaps(2)
     return s
 
 
