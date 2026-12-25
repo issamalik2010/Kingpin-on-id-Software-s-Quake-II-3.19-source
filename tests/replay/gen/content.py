@@ -140,6 +140,10 @@ LIMIT_MAPS: dict[str, tuple[Callable[..., bytes], int, bool]] = {
     # a lit face of 31 x 28 luxels (868, one more than the original game's renderer takes) and one of 51 x 17 (867)
     "gen_luxels_i": (partial(bsp.lightmap_room, rows=28), 31, False),
     "gen_luxels_o": (partial(bsp.lightmap_room, rows=17), 51, False),
+    # a corridor 80,000 units long (wide movement's map), past the IBSP layout's 16-bit bounds
+    "gen_wide": (bsp.wide_corridor, 40000, True),
+    # a room with a water floor at x = 30,000, past the 16,384 units the warped faces' range has at least
+    "gen_farwater": (bsp.far_water_room, 30000, True),
 }
 
 

@@ -36,7 +36,7 @@ void CL_CheckPredictionError (void)
 	if (!Movelevel_Client (cl_predict->value != 0) || (cl.frame.playerstate.pmove.pm_flags & PMF_NO_PREDICTION))
 		return;
 
-	len = CL_PredictCheck (&cl.pred, cls.netchan.incoming_acknowledged, cl.frame.playerstate.pmove.origin, delta);
+	len = CL_PredictCheck (&cl.pred, cls.netchan.incoming_acknowledged, cl.frame.pmw.origin, delta);
 	if (len <= PRED_TELEPORT)
 	{
 		if (cl_showmiss->value && (delta[0] || delta[1] || delta[2]) )
@@ -57,12 +57,16 @@ void CL_CheckPredictionError (void)
 =================
 CL_PredictMovement
 
-Fills in what the prediction reads and runs it. Called once per drawn frame
+Fills in what the prediction reads and runs it. Called once per drawn frame. A level whose movement the client cannot
+run (Movelevel_Client gives no step) is not predicted: only the view angles are set, as with cl_predict 0; on one whose
+movement it does not know (CL_MOVE_NONE) the predicted origin is the server's, which the crosshair's name and the lag
+record read
 =================
 */
 void CL_PredictMovement (void)
 {
 	predin_t	in;
+	int			i;
 
 	if (cls.state != ca_active)
 		return;
@@ -72,6 +76,8 @@ void CL_PredictMovement (void)
 
 	memset (&in, 0, sizeof(in));
 	in.base = cl.frame.playerstate.pmove;
+	in.basew = cl.frame.pmw;
+	in.wide = cl.movement == CL_MOVE_WIDE;
 	in.ack = cls.netchan.incoming_acknowledged;
 	in.current = cls.netchan.outgoing_sequence;
 	in.snap_nearest = cls.snapfix;
@@ -90,6 +96,9 @@ void CL_PredictMovement (void)
 
 	if (!CL_Predict (&in, &cl.pred) && cl_showmiss->value)
 		Com_Printf ("exceeded CMD_BACKUP\n");
+	if (cl.movement == CL_MOVE_NONE)
+		for (i=0 ; i<3 ; i++)
+			cl.pred.origin[i] = cl.frame.pmw.origin[i]*0.125;
 }
 
 

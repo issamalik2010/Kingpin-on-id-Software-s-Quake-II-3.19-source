@@ -59,6 +59,8 @@ typedef struct
 	byte			*areabits;		// areabytes bytes of the newest frame's area bits; NULL: none, every area visible. The
 									// copies in cl.frames[] do not keep their own.
 	player_state_t	playerstate;
+	pmwide_t		pmw;			// the player's position and velocity in 32 bits: the one source of both (a protocol
+									// 32 frame's widened from playerstate's)
 	int				num_entities;
 	int				parse_entities;	// non-masked index into cl_parse_entities array
 } frame_t;
@@ -116,6 +118,12 @@ extern int num_cl_weaponmodels;
 
 #include "cl_predcore.h"
 
+// the movement a level names (KP-RFC 0003, Section 7.1): how wide the player's position is, and which move the client
+// predicts it with (movelevel.h chooses the step): CL_MOVE_CLASSIC, kp.pmove with no identity, kp.movecode and every
+// protocol 32 level (16 bits); CL_MOVE_WIDE, kp.pmove.wide with KP_DRAFT_MOVE_WIDE_1's identity, and kp.movecode.wide
+// (the move on 32-bit positions); CL_MOVE_NONE, any other (the client does not predict)
+typedef enum {CL_MOVE_CLASSIC, CL_MOVE_WIDE, CL_MOVE_NONE} cl_move_t;
+
 //
 // the client_state_t structure is wiped completely at every
 // server map change
@@ -143,6 +151,7 @@ typedef struct
 	prediction_t	pred;				// written by CL_PredictMovement; CL_CheckPredictionError sets the error and corrects the ring
 
 	frame_t		frame;				// received from server
+	cl_move_t	movement;			// the movement the level names (CL_MOVE_CLASSIC, 0, as the state is wiped)
 	int			surpressCount;		// number of messages rate supressed
 	frame_t		frames[UPDATE_BACKUP];
 
@@ -626,7 +635,7 @@ const ranim_def_t *CL_AnimViewWeaponDef (void);
 void CL_CasingsInit (void);
 void CL_CasingsLoad (void);				// the X.eject files of the map's weapons, with the map
 void CL_CasingEvent (const char *eject_name, int t_ms);
-void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, const player_state_t *ps, const player_state_t *ops);
+void CL_CasingsGun (const float *origin, const float *angles, int anim_handle, const pmwide_t *w, const pmwide_t *oldw);
 extern	int		ej_hide_active;			// a model index to skip (0: none)
 int CL_CasingHidden (int modelindex);
 
@@ -759,7 +768,8 @@ void CL_ParseRestore (void);	// net_message back to the received packet after an
 
 // a connect answer: protocol 32, KPNP, or CLK_ENDED: the attempt ended, or the line changes nothing
 typedef enum {CLK_P32, CLK_KPNP, CLK_ENDED} clk_answer_t;
-typedef enum {LEGACY_OK, LEGACY_BAD, LEGACY_DISCONNECT} legacy_t;	// a LEGACY unit read, refused, or ending the connection
+// a LEGACY or GAMEDATA unit read, refused (a protocol error: KPNP_CLOSE_PROTOCOL), or ending the connection
+typedef enum {LEGACY_OK, LEGACY_BAD, LEGACY_DISCONNECT} legacy_t;
 
 // the KPNP shell (cl_kpnp.c; cl_kpnp_null.c in a build without libkpnp)
 void CL_KpnpInit (void);
@@ -810,7 +820,11 @@ int			CL_DemoPercent (void);			// how far into the file
 void		CL_DemoSetFrameMsec (int msec);	// a protocol 32 demo's server plays a message at that interval
 void		CL_DemoMark (int sequence);		// a protocol 32 demo's frames begin after that packet
 
-legacy_t CL_ParseLegacy (const byte *data, int len, void (*forward) (const char *command));
+// a unit of protocol 32 messages: a LEGACY unit's bytes (item NULL), or a GAMEDATA unit's body with item the reader of
+// its items (MSG_KpnpGameDataItem), which every MSG_Read call then takes its value from; LEGACY_BAD also when the item
+// reader or a MSG_Read call refused an item
+legacy_t CL_ParseLegacy (const byte *data, int len, qboolean (*item) (sizebuf_t *msg, msgitem_t *out),
+	void (*forward) (const char *command));
 // the steps protocol 32's parse and KPNP's share, once the values are read
 void CL_ServerData (int servercount, qboolean attractloop, const char *gamedir, int playernum, const char *levelname);
 void CL_ServerSound (const msgk_sound_t *s);

@@ -637,6 +637,30 @@ static void Mod_BuildSubmodels (const rbsp_t *map)
 
 /*
 =================
+Mod_WorldSize
+
+The bounds of the world's first node, where the world walk starts, which hold every face the world draws; not submodel
+0's bounds, which some compilers write as +-99999 or past it. Read from the file, before the faces are counted: they
+give the range of the warped faces' vertexes (GL_WarpRange), and the length of their diagonal is the map's (no two of
+its points are farther apart; 0 when the far plane it gives would not be a finite number)
+=================
+*/
+static void Mod_WorldSize (rbsp_t *map)
+{
+	bspnode_t	node;
+	vec3_t		size;
+	float		length;
+
+	if (!RBSP_Node (map, 0, &node))		// RBSP_Open refuses a map without nodes; a bad node 0 refuses it here
+		Mod_Refuse (map);
+	VectorSubtract (node.maxs, node.mins, size);
+	length = VectorLength (size);
+	loadmodel->diagonal = isfinite (length * 2) ? length : 0;
+	GL_WarpRange (node.mins, node.maxs);
+}
+
+/*
+=================
 Mod_BuildEdges
 =================
 */
@@ -1749,6 +1773,7 @@ static void Mod_LoadBrushModel (model_t *mod, void *buffer)
 	nofine = Mod_NoFineLightmaps ();		// once, before the reservation that depends on it
 
 	depth = Mod_TreeDepth (&map);
+	Mod_WorldSize (&map);
 	bytes = Mod_MapBytes (&map, depth, &skyverts) + Mod_LightGridBytes (&map, &grid) + Mod_FineLightmapBytes (&map, !nofine);
 	loadmodel->extradata = bytes <= INT_MAX ? Hunk_TryBegin ((int)bytes) : NULL;
 	if (!loadmodel->extradata || !Mod_InlineRoom (RBSP_Count (&map, LUMP_MODELS)))
