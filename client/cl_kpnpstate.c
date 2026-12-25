@@ -50,11 +50,25 @@ static int				ks_vis_areas;	// the areas it was made for
 
 _Static_assert (sizeof(msgk_player_t) <= sizeof(msgk_entity_t), "the player's row must fit the rows' stride");
 
-// the snapshot's number, and for each entity the number of the last snapshot that held it
+// the snapshot's number (the level's first is 2), and for each entity the number of the last snapshot that held it (0:
+// none)
 static unsigned		ks_snap_no;
 static unsigned		ks_seen[MAX_EDICTS];
 
 static qboolean		ks_stuff_noted;		// a discarded stuffed command has been named in this level
+
+// the tick of each of the last snapshots by its number, to find a snapshot's base among the frames held; the tick of the
+// snapshot before and of its base (-1 for none); ks_base_at, ks_prev_at and ks_pbase_at map an
+// entity's number to its place (plus one) in the frame of the base, of the snapshot before and of its base while the
+// snapshot is compared with them
+#define	KS_SNAP_RING	64
+static struct
+{
+	uint64_t	number;
+	int			tick;
+}				ks_snap_ticks[KS_SNAP_RING];
+static int		ks_prev_tick, ks_prev_base_tick;
+static short	ks_base_at[MAX_EDICTS], ks_prev_at[MAX_EDICTS], ks_pbase_at[MAX_EDICTS];
 
 /*
 ==============================================================================
@@ -104,6 +118,8 @@ qboolean CL_KpnpLevel (const kpnp_client_event *ev, clk_close_t *why)
 	ks_num_tables = 0;
 	ks_snap_no = 1;
 	memset (ks_seen, 0, sizeof(ks_seen));
+	memset (ks_snap_ticks, 0, sizeof(ks_snap_ticks));
+	ks_prev_tick = ks_prev_base_tick = -1;
 	ks_stuff_noted = false;
 
 	usec = ev->u.level.tick_len.v;
@@ -244,8 +260,9 @@ static kpnp_result KS_ReadRows (const kpnp_client *client, const kpnp_client_eve
 	return r;
 }
 
-// entity i of the rows read, into the frame
-static qboolean KS_FrameEntity (size_t i, clk_close_t *why)
+// entity i of the rows read, into the frame; counts takes a gap: the entity was in the snapshot before the last, not in
+// the last
+static qboolean KS_FrameEntity (size_t i, msgk_counts_t *counts, clk_close_t *why)
 {
 	const unsigned	number = ks_entities[i].v;
 	entity_state_t	s;
@@ -265,6 +282,7 @@ static qboolean KS_FrameEntity (size_t i, clk_close_t *why)
 	CL_SetModelLighting (&s, lightbits);
 
 	continued = ks_seen[number] == ks_snap_no - 1;
+	counts->gaps += ks_seen[number] && ks_seen[number] == ks_snap_no - 2;
 	ks_seen[number] = ks_snap_no;
 	// as protocol 32's client: the old origin of an entity that stays is its origin in the frame before; a beam's is
 	// the server's
@@ -304,6 +322,118 @@ static qboolean KS_AreaBits (const kpnp_client_event *ev, clk_close_t *why)
 	return true;
 }
 
+// the frame of a tick, when it is still held whole: in the ring of frames and with its entities in the ring of entities
+static const frame_t *KS_HeldFrame (int tick)
+{
+	const frame_t	*f = &cl.frames[tick & UPDATE_MASK];
+
+	if (tick < 0 || f->serverframe != tick || !f->valid || cl.parse_entities - f->parse_entities > MAX_PARSE_ENTITIES)
+		return NULL;
+	return f;
+}
+
+static const entity_state_t *KS_FrameState (const frame_t *f, int i)
+{
+	return &cl_parse_entities[(f->parse_entities + i) & (MAX_PARSE_ENTITIES - 1)];
+}
+
+static qboolean KS_SameOrigin (const vec3_t a, const vec3_t b)
+{
+	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+}
+
+// at[] for the frame's entities (plus one), or cleared
+static void KS_IndexFrame (const frame_t *f, short *at, qboolean set)
+{
+	int		i, n;
+
+	for (i = 0; i < f->num_entities; i++)
+	{
+		n = KS_FrameState (f, i)->number;
+		if (n > 0 && n < MAX_EDICTS)
+			at[n] = set ? (short)(i + 1) : 0;
+	}
+}
+
+/*
+Whether entity now, of the snapshot, is a step-back: at its row in the base's frame (as the base has it: the snapshot left
+it out) while the snapshot before showed it at another row that was newer: one that its own base did not have, or one that
+its own base, a newer snapshot than this one's, had. An entity held back for a while and then shown at the row of a newer
+base is catching up, and is not a step-back. A row is the entity's origin. The tables say where the entity is in each frame.
+*/
+static qboolean KS_IsStepBack (const entity_state_t *now, const frame_t *base, const frame_t *prev, const frame_t *pbase,
+	qboolean pbase_newer)
+{
+	const int				n = now->number;
+	const entity_state_t	*was, *before;
+
+	if (n < 1 || n >= MAX_EDICTS || !ks_base_at[n] || !ks_prev_at[n])
+		return false;
+	was = KS_FrameState (prev, ks_prev_at[n] - 1);
+	if (!KS_SameOrigin (KS_FrameState (base, ks_base_at[n] - 1)->origin, now->origin)
+		|| KS_SameOrigin (was->origin, now->origin))
+		return false;
+	before = ks_pbase_at[n] ? KS_FrameState (pbase, ks_pbase_at[n] - 1) : NULL;
+	return !before || !KS_SameOrigin (before->origin, was->origin) || pbase_newer;
+}
+
+static uint64_t KS_CountBack (const frame_t *base, const frame_t *prev, const frame_t *pbase, qboolean pbase_newer)
+{
+	uint64_t	found = 0;
+	int			i;
+
+	KS_IndexFrame (base, ks_base_at, true);
+	KS_IndexFrame (prev, ks_prev_at, true);
+	KS_IndexFrame (pbase, ks_pbase_at, true);
+	for (i = 0; i < cl.frame.num_entities; i++)
+		found += KS_IsStepBack (KS_FrameState (&cl.frame, i), base, prev, pbase, pbase_newer);
+	KS_IndexFrame (base, ks_base_at, false);
+	KS_IndexFrame (prev, ks_prev_at, false);
+	KS_IndexFrame (pbase, ks_pbase_at, false);
+	return found;
+}
+
+/*
+The step-backs of the snapshot just read into cl.frame (KS_CountBack): counted when the frames of its base, of the snapshot
+before and of that one's base are still held whole, and the base is one of the last KS_SNAP_RING snapshots, and the snapshot
+before is newer than the base; otherwise not.
+*/
+static uint64_t KS_StepBacks (const kpnp_client_event *ev)
+{
+	const uint64_t	base = ev->u.snapshot.base.v;
+	const uint64_t	number = ev->u.snapshot.number.v;
+	const int		tick = cl.frame.serverframe;
+	const int		base_tick = base && ks_snap_ticks[base % KS_SNAP_RING].number == base
+		? ks_snap_ticks[base % KS_SNAP_RING].tick : -1;
+	const frame_t	*bf = KS_HeldFrame (base_tick);
+	const frame_t	*pf = KS_HeldFrame (ks_prev_tick);
+	const frame_t	*pbf = KS_HeldFrame (ks_prev_base_tick);
+	uint64_t		found = 0;
+
+	if (bf && pf && pbf && bf->serverframe < pf->serverframe && pf->serverframe < tick)
+		found = KS_CountBack (bf, pf, pbf, pbf->serverframe > bf->serverframe);
+
+	ks_snap_ticks[number % KS_SNAP_RING].number = number;
+	ks_snap_ticks[number % KS_SNAP_RING].tick = tick;
+	ks_prev_tick = tick;
+	ks_prev_base_tick = base_tick;
+	return found;
+}
+
+/*
+The command a snapshot applied: one this client sent. A demo's commands are those of the client that recorded it, and this
+client sends none while it plays, so the one a demo's snapshot names stands for the newest sent.
+*/
+static qboolean KS_Applied (uint64_t input, clk_close_t *why)
+{
+	if (cl.attractloop && input < INT_MAX)
+		cls.netchan.outgoing_sequence = (int)input + 1;
+	if (input >= (uint64_t)cls.netchan.outgoing_sequence)
+		return CL_KpnpRefuse (why, KPNP_CLOSE_PROTOCOL, "the snapshot applies command %llu, the newest sent is %i",
+			(unsigned long long)input, cls.netchan.outgoing_sequence - 1);
+	return true;
+}
+
 // SNAPSHOT: the snapshot read whole into cl.frame
 qboolean CL_KpnpSnapshot (const kpnp_client *client, const kpnp_client_event *ev, msgk_counts_t *counts,
 	clk_close_t *why)
@@ -316,9 +446,8 @@ qboolean CL_KpnpSnapshot (const kpnp_client *client, const kpnp_client_event *ev
 	if (ev->u.snapshot.entities > MAX_EDICTS)
 		return CL_KpnpRefuse (why, KPNP_CLOSE_CANNOT_HOLD, "a snapshot of %llu entities, the most held is %i",
 			(unsigned long long)ev->u.snapshot.entities, MAX_EDICTS);
-	if (input >= (uint64_t)cls.netchan.outgoing_sequence)
-		return CL_KpnpRefuse (why, KPNP_CLOSE_PROTOCOL, "the snapshot applies command %llu, the newest sent is %i",
-			(unsigned long long)input, cls.netchan.outgoing_sequence - 1);
+	if (!KS_Applied (input, why))
+		return false;
 	if (tick > (uint64_t)(INT_MAX / cls.frame_msec))
 		return CL_KpnpRefuse (why, KPNP_CLOSE_CANNOT_HOLD, "the snapshot's tick %llu is out of range",
 			(unsigned long long)tick);
@@ -342,6 +471,8 @@ qboolean CL_KpnpSnapshot (const kpnp_client *client, const kpnp_client_event *ev
 	if (!(cl.frame.playerstate.fov >= 1 && cl.frame.playerstate.fov <= 179))
 		return CL_KpnpRefuse (why, KPNP_CLOSE_CANNOT_HOLD, "the player: a field of view of %g",
 			cl.frame.playerstate.fov);
+	if (cl.attractloop)
+		cl.frame.playerstate.pmove.pm_flags |= PMF_NO_PREDICTION;	// a demo's view is the recorded one, as protocol 32's
 	cl.frame.serverframe = (int)tick;
 	cl.frame.deltaframe = -1;
 	cl.frame.valid = true;
@@ -350,12 +481,13 @@ qboolean CL_KpnpSnapshot (const kpnp_client *client, const kpnp_client_event *ev
 	cl.frame.parse_entities = cl.parse_entities;
 	ks_snap_no++;
 	for (i = 0; i < count; i++)
-		if (!KS_FrameEntity (i, why))
+		if (!KS_FrameEntity (i, counts, why))
 		{
 			cl.frame.valid = false;		// the last whole picture stays up until the connection ends
 			return false;
 		}
 
+	counts->stepbacks += KS_StepBacks (ev);
 	cls.netchan.incoming_acknowledged = (int)input;
 	CL_FrameArrived ();
 	return true;

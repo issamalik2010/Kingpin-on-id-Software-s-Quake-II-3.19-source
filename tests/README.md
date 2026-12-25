@@ -323,6 +323,8 @@ builds on Linux for now (`linux-gcc`, `linux-clang`, `linux-asan`, `linux-tsan`)
 | `host/dedicated.py` | runs the engine's own program as a dedicated server and checks its console (`host.dedicated_console`) |
 | `host/cldiff.py`, `host/test_cldiff.py` | compares two client-state logs (or two server logs) field by field; its tests |
 | `host/kpnp.rules` | the intended differences between a KPNP scene's client-state log and its protocol 32 twin's (see "The KPNP scenes") |
+| `host/kpnpdemo.rules` | the intended differences between a KPNP demo's client-state log played back and the connection's it recorded (see `host.kpnp_demo`) |
+| `host/kpnpdemo.py`, `host/kpnppeer.py` | the runners of `host.kpnp_demo` and `host.kpnp_peer`; each exits 77 (skipped) when it cannot run |
 | `host/twinstats.py`, `host/test_twinstats.py` | the numbers of a KPNP scene's play and its protocol 32 twin, side by side (see "The KPNP scenes"); its tests |
 | `host/kpnptables.c` | in a build with libkpnp, the tables the server declares as the host has them: `host_kpnp_widen "NAME ENTRIES"` widens one (the scene `kpnp_table_bound`); and the loaded map's area count as the host states it: `host_areas N` makes it N, set after the server has sized its frames (the scene `kpnp_vis_long`) |
 | `host/hashes/` | the hash files: `generated.clhash`, `scenes/<scene>.clhash` for the client scenes, and `retail/<demo>.clhash` for kp-bench's demos |
@@ -384,6 +386,8 @@ The tests:
 | `host.engine_download_loss` | Windows: a map download in which the datagram with the file's last chunk is lost (see "The download test"); skipped without `KP_GAME_DIR` |
 | `host.kpnp_download` | Linux, in a build with libkpnp: the two-engine fetch test over KPNP on generated content (see "The KPNP fetch test"); labels `host` and `generated` |
 | `host.engine_kpnp_download` | Windows, in a build with libkpnp: the same on the retail game (see "The KPNP fetch test"); skipped without `KP_GAME_DIR` |
+| `host.kpnp_demo` | in a build with libkpnp: a KPNP connection recorded into a `.kpnp` demo and the demo played back by the engine (`host/kpnpdemo.py`); labels `host` and `generated`; its client-state logs are compared with `host/kpnpdemo.rules` |
+| `host.kpnp_peer` | in a build with libkpnp and `KP_KPNP_PEER` (a built kpnp-peer from libkpnp's tests): the engine and the peer talk to each other (`host/kpnppeer.py`); labels `host`, `generated` and `peer`; not registered without `KP_KPNP_PEER` |
 | `host.engine_saves` | Windows: saves, a level change and loads in the engine on the retail game (see "The save test"); skipped without `KP_GAME_DIR`; also loads a save made by Kingpin 1.21 when `KP_SAVE121_DIR` names one |
 
 A demo's check: it is played twice, each time in a new home folder. Both plays must reach the demo's end and give the
@@ -768,12 +772,13 @@ expect 1 spawned at 1500
   `\x7Fp fps R`, it asks with its next datagram for N updates a second, or for R with `fps` or an N above R, by the
   string command `\x7fp upd N`, as the engine's client does) and `kpnp` (it asks for KPNP, KP-RFC 0003, with its connect
   word, through libkpnp's client; refused by a host built without libkpnp, see below). With `kpnp`, also: `view=N` (it
-  states that it holds N entities, up to 4294967295), `idle` (it sends no command), `garble` (the first INPUT it sends
-  carries a count of commands the protocol does not allow), `signon` (its input file's `say signon` sends protocol 32's
-  twelve sign-on and download commands, two forms of `begin` with a byte 0xFF and a chat line with one, which no input
-  file can hold), `late=MS` (it sends nothing until MS milliseconds after the server's answer, so it is accepted but has
-  not said hello; the library ends such a connection after five seconds) and `word=TEXT` (its connect request carries
-  TEXT as its connect word, which libkpnp's client would not write).
+  states that it holds N entities, up to 4294967295), `rate=N` (it states a rate of N bytes a second, up to 4294967295,
+  in place of 25000), `idle` (it sends no command), `garble` (the first INPUT it sends carries a count of commands the
+  protocol does not allow), `signon` (its input file's `say signon` sends protocol 32's twelve sign-on and download
+  commands, two forms of `begin` with a byte 0xFF and a chat line with one, which no input file can hold), `late=MS` (it
+  sends nothing until MS milliseconds after the server's answer, so it is accepted but has not said hello; the library
+  ends such a connection after five seconds) and `word=TEXT` (its connect request carries TEXT as its connect word,
+  which libkpnp's client would not write).
   With `kpnp`, a level's file list (KP-RFC 0003 section 12): `files` (each manifest entry and its answer are lines of the
   log), `fetch=TEXT` and `skip=TEXT` (an entry whose path holds TEXT, `*` for every one, is fetched or skipped; any
   other is held; fetched content is kept in memory for the process, so a later connection resumes or holds it),
@@ -980,9 +985,47 @@ more than 5 % is marked. The byte, datagram and scene figures are the first play
 same datagrams); only the phases' times are of real time, and are taken over every repeat. The protocol 32 plays have no
 visible entities or events per snapshot of their own yet.
 
+`svtwin.py` takes `--scene walk|fight` (walk, the default, is the script above; fight puts every client and 200 movers in one
+room, each client shooting every 500 ms: a temporary entity, a sound and a projectile that glides for a second),
+`--limits lab|engine` (engine: every KPNP client states the engine's limits, a rate of 40000 as the engine's client does
+while `rate` is at its default, an MTU of 1200 and 32 parts, and every protocol 32 client asks for 25000; lab: libkpnp's lab
+scene's) and `--stepbacks`, off by default and left off in a timed run, which has each scripted KPNP client
+count the step-backs and gaps it sees: an entity a snapshot shows at its base's row (the whole row) while the snapshot
+before showed another row, and one the previous snapshot showed that is absent now and shown again later. This count also
+takes in an entity that was held back and catches up to a newer base, so it can only be higher than the engine's own
+(`stepbacks` below). The client logs a line for each and a total at its end, with the distance (origin units), the
+snapshots it lasted, and whether the entity is a player.
+
+The scene's statistics (`visible_per_snapshot`, `changes_per_frame`, `events_per_snapshot`) are read from the server's
+view of the world, the same for both protocols, so that the lab's `join` pairs the cases; the fight's cases are named
+`fight-engine` or `fight` after the limits (the names libkpnp's lab files use), and the half and half play, which no case
+pairs with, is written to `twin-mixed.json`, apart from `twin.json`. The snapshot spacing written is the server's frame
+spacing. Beside the figures `twin.txt` gives, for each case, each client's bytes a second against its stated rate and what
+the server held back (KPNP: time paced; protocol 32: frames suppressed by the rate and messages that overflowed), and says
+when the hold-back was not exercised; `stepbacks.txt` (with `--stepbacks`) and `extra.json` hold the counts. The stub game
+takes at most 8192 `sv` lines, so with very many clients the fight's clients would shoot less often than every 500 ms
+(the table says so when they do). `--requiet N` records the share of the machine other work takes beside each play and
+runs a play again, up to N times, when it is over 5 %.
+
 CTest's `server.twin` (label `twin` only, so a `server|scenes` run never includes it; built only with libkpnp) runs it at
 two clients and one repeat. The full run is `svtwin.py --kphost KPHOST --game GAME --out DIR --clients 1,4,16
 --repeats 5`.
+
+## The KPNP log events the tests read
+
+The engine's structured log (`last-run.log`) holds, besides the events named above:
+
+- `kpnp.closed`, each side's close line. Its counts end with `stepbacks=N gaps=N cut_entities=N`, always printed:
+  `stepbacks` is the client's count of entities a snapshot showed at its base's origin after a newer snapshot showed them
+  elsewhere, leaving out an entity that was held back and catches up to a newer base, and counted only while the frames it
+  needs are still held (0 on the server's line); `gaps` the client's count of entities a snapshot showed that the snapshot
+  read before it left out and the one before that showed (0 on the server's line); and `cut_entities` the server's count
+  of entities left out of snapshots at the client's `max_entities` (0 on the client's line).
+- `kpnp.server`, one for the server as a whole, for each level when the next begins and for the last at the server's end:
+  `level=<serial> events_drain_max=<n> events_dropped=<sum>`, the most library events one drain took during that level
+  and the events the connections dropped since the server started; `events_drain_max` is the ring's occupancy while
+  `events_dropped` is 0.
+- `demo.record` and `demo.play`, one for each KPNP recording and each KPNP demo's play (`host.kpnp_demo`).
 
 ## The server log
 
@@ -1185,17 +1228,40 @@ The runs; each one runs whatever the others found, and every failure is reported
 
 | Run | What it shows |
 |---|---|
-| fetch | the map, a model and a model that is only a `.glb` with its `.frames` and `.eject` are fetched into the game folder the client writes to, in the list's order; the game folders gain exactly the files fetched, each the server's. A `.glb` beside a model's original is never offered (a server never sends a replacement), nor taken for a model whose original the client has; (generated) the client's own sound, of other bytes than the server's and under another letter case, is kept, and no second file of that name appears. The 64-byte path is left out and counted (`left_out=`), and an empty file is not listed |
-| again | nothing is fetched (`held_installed=`), and the client reads the map fetched and (generated) its own sound; a new program from the same folders then plays a local game on that map from the map fetched |
+| fetch | the map, a model and a model that is only a `.glb` with its `.frames` and `.eject` are fetched into the game folder the client writes to, in the list's order; the game folders gain exactly the files fetched, each the server's. A `.glb` beside a model's original is never offered (a server never sends a replacement), nor taken for a model whose original the client has; (generated) the client's own sound, of other bytes than the server's and under another letter case, is kept, and no second file of that name appears. The 64-byte path is left out and counted (`left_out=`), and an empty file is not listed. The client's HELLO states 40000 (the server's `kpnp.open`), and its `kpnp.rate` lines are a higher rate for the fetch, then 40000 again |
+| again | nothing is fetched (`held_installed=`), and the client reads the map fetched and (generated) its own sound; `rate 10000` during play gives one `kpnp.rate` line with that rate; a new program from the same folders then plays a local game on that map from the map fetched |
 | resume | a client stopped part way through the map leaves only the map's partial file (`<map>.bsp.tmp`), and the next connection resumes it (`resumed=1`) |
 | resume-damaged | a damaged partial map fails the entry and closes the connection (`reason=file`); the next connection fetches it from 0 |
 | stale-partial | a partial map of other bytes, shorter than the map: the same as resume-damaged |
 | differs | (generated) a client that has played its own map of the server's map's name in a local game is closed with reason `file` and the redownload line; `redownload` keeps its map as `.bak`, and the client fetches the server's map and plays |
-| hostile | a file changed in place fails (generated); a file over the 1 GiB total is skipped (generated); a client without the map, with `allow_download_maps 0`, leaves with reason `file` |
+| hostile | a file changed in place fails (generated); a file over the 1 GiB total is skipped (generated); a client without the map, with `allow_download_maps 0`, leaves with reason `file`; (generated) one with its own other map of that name leaves with reason `file` and no redownload line, and a `redownload` leaves its map where it is |
 | many | (generated) 240 sounds are fetched; `kpnp.files` counts in `answers_waited=` the answers that waited for the library's room (a list of this size does not fill it, so the count is not checked) |
 | p32 | (generated, `cl_kpnp 0`) protocol 32: the map goes into the game folder; a model named as `.glb` that the client has no original of arrives with its `.frames` and `.eject`, an `.md3` with the images it names (a name without a type asked for as `.tga`); a `.glb` named for a model the client has is not asked for |
 
 The logs go to `--out`. Its waits follow the connection's rate (`kpnpcontent.RATE`, 25,000 bytes a second).
+
+## The KPNP demo and peer tests
+
+`host/kpnpdemo.py` (`host.kpnp_demo`, labels `host` and `generated`, Linux with libkpnp) records KPNP connections in kphost
+with `record kpd` and plays each recording in a second kphost run with `demomap kpd.kpnp` and `set nextserver quit` (no
+server runs). The runs:
+
+| Run | What it shows |
+|---|---|
+| same as live | the scenes `kpnp_entities`, `kpnp_effects`, `kpnp_hud`, `kpnp_level_change` and `kpnp_crowd`: the demo's client-state log is the live play's from the demo's second frame to its last, but for `host/kpnpdemo.rules` (no datagrams, no prints of a datagram's parse); the frames in which a level's declarations arrive are left out of both |
+| damaged | copies of a recording cut at a third and inside a record header, with a byte changed in the signature, in a record header and in a body, and with the first two records swapped: each ends play with one line and its cause, never an error, and `nextserver` runs |
+| chain | two demos chained by `nextserver` play in order; `disconnect` during play neither runs nor clears it |
+| refused | `record` while a demo plays; `demomap x.kpnp` on a dedicated server |
+| speed | the wheel's speed, stop and step, read from `demo.play`; `timedemo 1` draws one frame for each snapshot |
+| fetched | a recording of the engine's dedicated server on `host/kpnpcontent.py`'s content, whose map the client (with no map of that name) fetched into its game folder: it plays to its end from that folder; with another map of that name in its place it ends play with the line that the demo needs the map and no redownload line, and the client's map is left as it is, also by a `redownload` after the play |
+
+`host/kpnppeer.py` (`host.kpnp_peer`, labels `host`, `generated` and `peer`; registered only when `KP_KPNP_PEER` names a
+built kpnp-peer, libkpnp's test peer) runs the engine against an independent client and server written on the library
+alone: the engine's dedicated server with one peer, with a level change, with four peers, with a peer that states a low
+rate (the server holds entities back: `paced_ms` above 0); a peer's recording played by the engine's client, which ends
+cleanly whatever it refuses; and the
+engine's client against the peer as a server, which must end cleanly whatever it refuses. The docstrings of both scripts
+say what each run checks.
 
 ## The save test
 

@@ -237,17 +237,19 @@ kpnp_result SV_KpnpStoreTick (kpnp_server *svk)
 }
 
 // the numbers of the entities the client's view shows that it can hold, in rising order, which the library requires
-// and checks; the frame gets the area bits and the player state
-static size_t SVK_ViewList (client_t *cl, client_frame_t *frame, kpnp_entity *visible)
+// and checks; *cut the entities it shows that are numbered at or above the client's max_entities, which are left out.
+// The frame gets the area bits and the player state
+static size_t SVK_ViewList (client_t *cl, client_frame_t *frame, kpnp_entity *visible, size_t *cut)
 {
 	static int	numbers[MAX_EDICTS];
 	int			limit, count, i;
 
 	limit = cl->kpnp.max_entities < MAX_EDICTS ? (int)cl->kpnp.max_entities : MAX_EDICTS;
-	count = SV_BuildClientView (cl, frame, limit, numbers);
-	for (i = 0; i < count; i++)
+	count = SV_BuildClientView (cl, frame, MAX_EDICTS, numbers);
+	for (i = 0; i < count && numbers[i] < limit; i++)
 		visible[i] = kpnp_entity_of ((uint32_t)numbers[i]);
-	return (size_t)count;
+	*cut = (size_t)(count - i);
+	return (size_t)i;
 }
 
 static void SVK_SnapshotResult (kpnp_result r, const client_t *cl)
@@ -281,6 +283,7 @@ kpnp_result SV_KpnpWriteSnapshot (kpnp_server *svk, client_t *cl)
 	kpnp_view			view;
 	client_frame_t		*frame;
 	kpnp_conn_id		id;
+	size_t				cut;
 	bool				due;
 	kpnp_result			r;
 
@@ -297,7 +300,7 @@ kpnp_result SV_KpnpWriteSnapshot (kpnp_server *svk, client_t *cl)
 
 	memset (&view, 0, sizeof(view));
 	frame = &cl->frames[SV_CLIENT_FRAME (cl) & UPDATE_MASK];
-	view.visible_count = SVK_ViewList (cl, frame, svk_visible);
+	view.visible_count = SVK_ViewList (cl, frame, svk_visible, &cut);
 	MSG_KpnpPlayerRow (&player, &frame->ps);
 
 	view.size = sizeof(view);
@@ -307,6 +310,8 @@ kpnp_result SV_KpnpWriteSnapshot (kpnp_server *svk, client_t *cl)
 	view.vis = kpnp_span_of (frame->areabits, (size_t)frame->areabytes);
 	view.visible = svk_visible;
 	r = kpnp_server_snapshot (svk, id, &view);
+	if (r == KPNP_OK)
+		cl->kpnp.counts.cut_entities += cut;
 	SVK_SnapshotResult (r, cl);
 	return r;
 }

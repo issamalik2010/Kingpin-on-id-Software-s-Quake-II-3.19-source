@@ -211,7 +211,10 @@ void CL_Stop_f (void)
 
 	if (!cls.demorecording)
 	{
-		Com_Printf ("Not recording a demo.\n");
+		if (CL_KpnpRecording ())
+			CL_KpnpStopRecord ();
+		else
+			Com_Printf ("Not recording a demo.\n");
 		return;
 	}
 
@@ -236,7 +239,7 @@ static qboolean CL_RecordCheck (void)
 		return false;
 	}
 
-	if (cls.demorecording)
+	if (cls.demorecording || CL_KpnpRecording ())
 	{
 		Com_Printf ("Already recording.\n");
 		return false;
@@ -248,13 +251,25 @@ static qboolean CL_RecordCheck (void)
 		return false;
 	}
 
-	if (CL_KpnpActive ())
-	{
-		Com_Printf ("Recording a KPNP connection is not supported yet.\n");
-		return false;
-	}
-
 	return FS_NameInGame (Cmd_Argv(1));
+}
+
+// record <demoname> on a KPNP connection (demos/<demoname>.kpnp, made by the library's recorder); false: it is not one
+static qboolean CL_RecordKpnp (void)
+{
+	char	name[MAX_OSPATH];
+
+	if (!CL_KpnpActive ())
+		return false;
+	if (CL_DemoPlaying ())
+	{
+		Com_Printf ("A demo's play is not recorded.\n");
+		return true;
+	}
+	Com_sprintf (name, sizeof(name), "%s/demos/%s.kpnp", FS_Gamedir(), Cmd_Argv(1));
+	if (CL_KpnpRecord (name))
+		Com_Printf ("recording to %s.\n", name);
+	return true;
 }
 
 /*
@@ -276,7 +291,7 @@ void CL_Record_f (void)
 	entity_state_t	*ent;
 	entity_state_t	nullstate;
 
-	if (!CL_RecordCheck ())
+	if (!CL_RecordCheck () || CL_RecordKpnp ())
 		return;
 
 	//
@@ -596,12 +611,14 @@ int				cl_log_reconnect;	// set by a map change's reconnect (cl_parse.c svc_reco
 // " protocol=32"; "" before the server has accepted
 static const char *CL_ProtocolText (void)
 {
-	static char	text[40];
+	static char	text[MAX_OSPATH + 40];
 
 	if (cls.state < ca_connected)
 		return "";		// (not yet known)
-	if (CL_KpnpActive ())
+	if (CL_KpnpConn ())
 		Com_sprintf (text, sizeof(text), " protocol=kpnp conn=%08x", CL_KpnpConn ());
+	else if (CL_KpnpActive ())
+		Com_sprintf (text, sizeof(text), " protocol=kpnp demo=%s", KPLog_Q (cls.servername));
 	else
 		Com_sprintf (text, sizeof(text), " protocol=32");
 	return text;
@@ -961,10 +978,15 @@ The server is changing levels
 */
 void CL_Reconnect_f (void)
 {
+	cl_kpnpplay_t	play;
+
 	//ZOID
 	//if we are downloading, we don't change!  This so we don't suddenly stop downloading a map
 	if (cls.download)
 		return;
+	CL_KpnpPlayState (&play);
+	if (play.playing)
+		return;		// a KPNP demo's play has no server to connect to again (its servername is the demo's file)
 
 	S_StopAllSounds ();
 	SCR_StopCinematic ();
@@ -2632,7 +2654,7 @@ void CL_InitLocal (void)
 	name = Cvar_Get ("name", "unnamed", CVAR_USERINFO | CVAR_ARCHIVE);
 	skin = Cvar_Get ("skin", "male_thug/001 001 001", CVAR_USERINFO | CVAR_ARCHIVE);
 	extras = Cvar_Get ("extras", "0", CVAR_USERINFO | CVAR_ARCHIVE);
-	rate = Cvar_Get ("rate", "25000", CVAR_USERINFO);	// the original: 4000; 25000 as the community patch (the menu's "T1/LAN")
+	rate = Cvar_Get ("rate", CL_RATE_DEFAULT, CVAR_USERINFO);
 	msg = Cvar_Get ("msg", "0", CVAR_USERINFO);
 	hand = Cvar_Get ("hand", "0", CVAR_USERINFO | CVAR_ARCHIVE);
 	fov = Cvar_Get ("fov", "90", CVAR_USERINFO | CVAR_ARCHIVE);	// the 4:3 angle; Hor+ makes it 106 x 74 at 16:9. The game DLL sees it
@@ -2879,10 +2901,14 @@ void CL_FixCvarCheats (void)
 {
 	int			i;
 	cheatvar_t	*var;
+	cl_kpnpplay_t	play;
 
-	if ( !strcmp(cl.configstrings[CS_MAXCLIENTS], "1") 
+	if ( !strcmp(cl.configstrings[CS_MAXCLIENTS], "1")
 		|| !cl.configstrings[CS_MAXCLIENTS][0] )
 		return;		// single player can cheat
+	CL_KpnpPlayState (&play);
+	if (play.playing)
+		return;		// a KPNP demo's play is alone, whatever server it was recorded on
 
 	// find all the cvars if we haven't done it yet
 	if (!numcheatvars)
@@ -3600,7 +3626,7 @@ void CL_Frame (int msec)
 	// the perf window's check of the clocks (kpperf.c): how far the client's clock went in this frame, against the
 	// performance counter. Only frames of a running game at the real clock count (not a hitch, where the times are capped)
 	rate_live = perf_on && cls.state == ca_active && !cl_paused->value && !cl_timedemo->value && !fixedtime->value
-		&& (!timescale->value || timescale->value == 1) && SV_DemoTimeScale () == 1 && extra_exact <= 200;
+		&& (!timescale->value || timescale->value == 1) && CL_DemoTimeScale () == 1 && extra_exact <= 200;
 	if (rate_live)
 	{
 		perf_real_ms += extra_exact;
