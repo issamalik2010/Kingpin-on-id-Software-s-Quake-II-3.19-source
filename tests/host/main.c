@@ -554,12 +554,21 @@ static qboolean Run (void)
 Server mode: the wakes until Sys_Quit (the scenario's end); false when the run failed first. Before each wake the
 scripted clients send what is due, and the server reads it in the wake. With --wake every the server wakes every
 millisecond, the nearest picture of the dedicated server's own loop; with --wake events only when a client sends, an
-operator's line, the next held datagram (Host_NextHeld) or the next server frame is due (SV_Frame's sv.time).
+operator's line, the next held datagram (Host_NextHeld), the next server frame (SV_Frame's sv.time) or a KPNP connection's
+next datagram (SV_KpnpSleep, as the dedicated server's sleep) is due, or a command waits in the command buffer (a line a
+map change deferred, which a client's begin releases), so that it runs when --wake every runs it.
 */
+// at an exit inside a server frame (Sys_Error): the server log gets what the frame sent and printed
+static void EndHeldFrame (void)
+{
+	Host_HoldFrame (false);
+}
+
 static qboolean RunServer (void)
 {
 	int		now = 0, next, due, held, check = 0;
 
+	atexit (EndHeldFrame);
 	StartEngine ();
 	for (;;)
 	{
@@ -567,13 +576,15 @@ static qboolean RunServer (void)
 		if (wake_events && svs.initialized)
 		{
 			due = (int)sv.time - svs.realtime;
-			next = now + (due < 1 ? 1 : due > 100 ? 100 : due);
+			next = now + SV_KpnpSleep (due < 1 ? 1 : due > 100 ? 100 : due);	// sooner when a KPNP connection is due
 			if (Svclient_NextDue () < next)
 				next = Svclient_NextDue ();
 			if (Host_NextHeld () < next)
 				next = Host_NextHeld ();
 			if (next_at < num_at && at[next_at].frame < next)
 				next = at[next_at].frame;
+			if (Cbuf_Pending ())
+				next = now + 1;
 			if (next <= now)
 				next = now + 1;
 		}
@@ -587,7 +598,9 @@ static qboolean RunServer (void)
 		Svrec_Wake (next, next - now);
 		Host_Release (next);
 		Svclient_Frame (next);
+		Host_HoldFrame (true);
 		Qcommon_Frame (next - now);
+		Host_HoldFrame (false);
 		Svrec_State ();
 		now = next;
 		if (now >= check)
@@ -603,7 +616,10 @@ static qboolean RunServer (void)
 // after a server scenario: false when it opened a socket
 static qboolean EndServer (void)
 {
-	int		held = Host_OpenSockets ();
+	int		held;
+
+	Host_HoldFrame (false);		// the frame that quit
+	held = Host_OpenSockets ();
 
 	sockets = held > sockets ? held : sockets;
 	Svclient_Shutdown ();

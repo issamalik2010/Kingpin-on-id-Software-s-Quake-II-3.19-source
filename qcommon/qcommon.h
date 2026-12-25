@@ -140,6 +140,12 @@ void	MSG_ReadDir (sizebuf_t *sb, vec3_t vector);
 
 void	MSG_ReadData (sizebuf_t *sb, void *buffer, int size);
 
+// an entity's model parts and lights as protocol 32 sends them: the parts that differ from the base's, each part's
+// changes, and the light bits (three light numbers + 1 in 10-bit fields)
+void	MSG_WriteModelParts (sizebuf_t *msg, const model_part_t *from, const model_part_t *to);
+void	MSG_ReadModelParts (sizebuf_t *msg, model_part_t *to);	// into the base the parts were written against
+int		MSG_ModelLightingBits (const model_lighting_t *lighting);
+
 //============================================================================
 
 extern	qboolean		bigendien;
@@ -450,6 +456,9 @@ void Cbuf_InsertFromDefer (void);
 void Cbuf_Abort (void);
 // after an error left a command: the text left keeps its mode, and what runs next is the player's
 
+qboolean Cbuf_Pending (void);
+// whether commands wait in the buffer for the next Cbuf_Execute (the test host's wakes)
+
 //===========================================================================
 
 /*
@@ -669,6 +678,12 @@ typedef struct
 	// Nothing else uses it.
 	sizebuf_t	message2;
 	byte		message2_buf[MAX_MSGLEN-16];
+
+	// this engine's own, for the connection's close events: the datagrams sent and those that reached Netchan_Process,
+	// with their bytes, and the incoming sequence numbers skipped (a peer's own numbers: not a measure to trust from a
+	// hostile one)
+	uint64_t	bytes_sent, bytes_received;
+	unsigned	datagrams_sent, datagrams_received, drops;
 } netchan_t;
 
 extern	netadr_t	net_from;
@@ -709,6 +724,8 @@ cmodel_t	*CM_InlineModel (char *name);	// *1, *2, etc
 int			CM_NumClusters (void);
 int			CM_NumAreas (void);		// the loaded map's areas; 1 for the empty map
 int			CM_NumInlineModels (void);
+int			CM_NumTextures (void);		// the loaded map's texture infos
+const char	*CM_TextureName (int i);	// the texture name of texture info i ("" outside 0 to CM_NumTextures () - 1)
 char		*CM_EntityString (void);
 
 // creates a clipping hull for an arbitrary box
@@ -786,12 +803,15 @@ FILESYSTEM
 void	FS_InitFilesystem (void);
 void	FS_AssembleStartup (const char *why);	// the asset sources' assembly of start-up: why is "startup" or "config" (the fs.sources event)
 void	FS_SetGamedir (char *dir);
+void	FS_SourcesChanged (void);	// what follows a change of the asset sources: the client, the collision map and the engine parts are told
 const char	*FS_GamedirProblem (const char *dir);	// why dir cannot be the game directory (a path, control characters, a leading dot or trailing dot or space, a Windows device name, too long), NULL when it can
 char	*FS_Gamedir (void);
 qboolean	FS_MarkDownloadedPak (const char *path);	// a pak that arrived by download: its files are filtered by FS_DownloadAllowed when it is mounted (false: not marked)
 qboolean	FS_PathIsAbsolute (const char *path);	// a path that starts with '/' or a backslash, or has ':' as its second character
+qboolean	FS_NameLeavesGame (const char *name);	// a name that can reach outside the game folders: "..", a leading / or backslash, or a ':'
 qboolean	FS_NameInGame (const char *name);	// a name from a command that stays in the game folders (no "..", ":" or leading slash); prints why when not
 qboolean	FS_NameInGameUnder (const char *prefix, const char *name);	// the same for a name read under a folder (prefix, with its slash): ".." is allowed while the joined name stays in the game folders
+extern const char *const	fs_original_types[2];	// ".mdx", ".md2": the original models the renderer's other formats (.glb .md3) and their .frames and .eject stand beside
 qboolean	FS_DownloadAllowed (const char *name);	// the type of file the game downloads (not a program library, script or the like); client and server both check it
 extern	qboolean	fs_gamedir_changed;	// the game directory has changed since the game started: config.cfg is no longer written (the menus say so)
 char	*FS_BaseGamedir (void);		// where files for main are written
@@ -839,7 +859,8 @@ FS_fopen, FS_rename and FS_remove take paths the engine names in the file system
 FS_Gamedir gives, a log). A '\' in the path is a '/', and below the folders the game directories are in (basedir,
 cddir, the home folder) and in a relative path, names are matched without regard to case, as Windows matches them.
 FS_fopen opens a path to read as given and, when that fails, with the names on disk (FS_CasePath) if they differ;
-other modes, FS_rename and FS_remove use the names on disk.
+other modes, FS_rename and FS_remove use the names on disk. FS_rename never replaces a file: it fails when a file of
+the new name exists, on every system (Sys_Rename).
 FS_CasePath changes path in place to the names on disk, as far as they exist, and says whether the whole path exists.
 On Windows only a basedir or cddir at its start takes that cvar's spelling, and it returns true.
 */
@@ -847,6 +868,15 @@ FILE	*FS_fopen (const char *path, const char *mode);
 int		FS_rename (const char *from, const char *to);
 int		FS_remove (const char *path);
 qboolean	FS_CasePath (char *path);
+
+#define	FS_HASH_BYTES	32
+typedef struct
+{
+	byte	b[FS_HASH_BYTES];
+} fs_hash_t;		// a SHA-256
+
+qboolean	FS_FileHash (const char *name, int *length, fs_hash_t *hash);	// the length and SHA-256 of the file the search finds (fs_hash.c, cached); false: none, a module's asset, or it cannot be read
+qboolean	FS_DiskFileIs (const char *path, int length, const fs_hash_t *hash);	// the file at path on disk (as FS_fopen takes it) has this length and SHA-256 (main thread)
 
 
 /*
@@ -895,6 +925,13 @@ extern sv_loadinfo_t	sv_loadinfo;
 // the perf area's window events (kpperf.c)
 extern int		perf_on;					// perf windows are being collected this frame
 extern double	perf_game_s, perf_ref_s;	// this frame's game / renderer seconds, added by sv_main.c / cl_main.c while perf_on
+extern double	perf_send_p32_s, perf_send_kpnp_s;	// this frame's seconds sending to each protocol's clients, added by
+												// sv_send.c while perf_on
+extern double	perf_kpnp_tick_s;					// this frame's seconds storing the KPNP tick (one for all KPNP
+												// clients), added by sv_send.c while perf_on
+extern int		perf_p32_clients, perf_kpnp_clients;	// the most slots of each in one pass of SV_SendClientMessages in
+													// this frame: connecting clients and zombies included, and a
+													// client held back for its rate (each took time)
 void		Perf_Reset (void);				// a fresh window (cl_view.c after a map load)
 void		Perf_FrameStart (float window, float hitch_ms, const char *map);	// perf_window, perf_hitch_ms, the map
 void		Perf_FrameParts (double sv, double cl);
@@ -1013,6 +1050,7 @@ void	Sys_InstallCrashHandler (void);		// (sys_crash.c): the unhandled-exception 
 void	Sys_Quit (void);
 char	*Sys_GetClipboardData( void );
 qboolean	Sys_FileExists (const char *path);	// path names a file or a directory
+int		Sys_Rename (const char *from, const char *to);	// renames a file, as rename does, but fails when to exists (0: renamed)
 FILE	*Sys_FOpenShared (const char *path, const char *mode);	// fopen that lets other programs read the file meanwhile (Windows: not write it)
 void	Sys_RandomBytes (void *buffer, size_t size);	// fills buffer from the system's random source
 void	Sys_AllowTaskSwitch (void);	// Com_Error calls it: the player can switch away from the game again (Windows: Alt+Tab, even with win_allowalttab 0)

@@ -679,7 +679,7 @@ static void Reassemble (casefolder_t *c, const char *then, qboolean lengthonly, 
 	r->done = true;
 }
 
-// The case's folder mounted (marker= as for pak) with over=NAME mounted after it, and link=FROM linked to the folder's
+// The case's folder mounted (marker= as for pak) with over=NAME mounted after it and link=FROM linked to the folder's
 // linked/ folder; each name look.txt holds is asked for its rank, its length and the origin exec gives it.
 static void Run_Vfs (const char *line, const char *name, const char *file)
 {

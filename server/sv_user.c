@@ -103,6 +103,26 @@ static void SV_TellServerRate (client_t *cl)
 
 /*
 ================
+SV_ClientEdict
+
+A client of the game level gets its player entity, the one after the world
+for each slot
+================
+*/
+void SV_ClientEdict (client_t *cl)
+{
+	int			playernum;
+	edict_t		*ent;
+
+	playernum = cl - svs.clients;
+	ent = EDICT_NUM(playernum+1);
+	ent->s.number = playernum+1;
+	cl->edict = ent;
+	memset (&cl->lastcmd, 0, sizeof(cl->lastcmd));
+}
+
+/*
+================
 SV_New_f
 
 Sends the first message from the server to a connected client.
@@ -113,7 +133,6 @@ void SV_New_f (void)
 {
 	char		*gamedir;
 	int			playernum;
-	edict_t		*ent;
 
 	Com_DPrintf ("New() from %s\n", sv_client->name);
 
@@ -165,11 +184,7 @@ void SV_New_f (void)
 	// 
 	if (sv.state == ss_game)
 	{
-		// set up the entity for the client
-		ent = EDICT_NUM(playernum+1);
-		ent->s.number = playernum+1;
-		sv_client->edict = ent;
-		memset (&sv_client->lastcmd, 0, sizeof(sv_client->lastcmd));
+		SV_ClientEdict (sv_client);
 
 		sv_client->spawn_stage = spawn_configstrings;
 		sv_client->spawn_next = 0;
@@ -581,13 +596,27 @@ void SV_Begin_f (void)
 		}
 	}
 
-	sv_client->state = cs_spawned;
+	SV_ClientBegin (sv_client);
+}
+
+/*
+==================
+SV_ClientBegin
+
+The client is spawned into the game
+==================
+*/
+void SV_ClientBegin (client_t *cl)
+{
+	sv_client = cl;
+	sv_player = cl->edict;
+	cl->state = cs_spawned;
 
 	// the file of a finished download stays loaded until here, for a chunk the client asks for again
-	SV_FreeDownload (sv_client);
+	SV_FreeDownload (cl);
 
-	memset (sv_client->events, 0, sizeof (sv_client->events));		// no kept event crosses a level change
-	SV_TellGameRate (sv_client);
+	memset (cl->events, 0, sizeof (cl->events));		// no kept event crosses a level change
+	SV_TellGameRate (cl);
 
 	// call the game begin function
 	ge->ClientBegin (sv_player);
@@ -655,32 +684,14 @@ void SV_NextDownloadChunk_f (void)
 
 /*
 ==================
-SV_NameInDir
-
-True when the file name starts with the directory name (the whole of dir, "maps/" for instance).
-==================
-*/
-static qboolean SV_NameInDir (const char *name, const char *dir)
-{
-	return strncmp (name, dir, strlen (dir)) == 0;
-}
-
-/*
-==================
 SV_LoadDownload
 
-Loads the file of a download request into sv_client->download. The file is found first, by its length: a module's asset, and a map
-in a pak file, are never sent, and are not read. False when there is nothing to send.
+Loads the file of a download request (SV_FileSendable) into sv_client->download. False when there is nothing to send.
 ==================
 */
 static qboolean SV_LoadDownload (char *name)
 {
-	fsfrom_t	from;
-
-	if (FS_LoadFileFrom (name, NULL, &from) < 0 || from.kind == FS_HIT_MODULE
-		|| (SV_NameInDir (name, "maps/") && from.kind == FS_HIT_PACK))
-		return false;
-	sv_client->downloadsize = FS_LoadFileFrom (name, (void **)&sv_client->download, NULL);
+	sv_client->downloadsize = FS_LoadFile (name, (void **)&sv_client->download);
 	return sv_client->download != NULL;
 }
 
@@ -704,15 +715,7 @@ void SV_BeginDownload5_f (void)
 	if (Cmd_Argc() > 3)
 		offset = atoi(Cmd_Argv(3));		// in KB
 
-	if (!FS_DownloadAllowed (name) || !allow_download->value
-		|| *name == '.'
-		|| *name == '/'
-		|| name[strlen(name)-1] == '/'
-		|| (SV_NameInDir (name, "players/") && !allow_download_players->value)
-		|| (SV_NameInDir (name, "models/") && !allow_download_models->value)
-		|| (SV_NameInDir (name, "sound/") && !allow_download_sounds->value)
-		|| (SV_NameInDir (name, "maps/") && !allow_download_maps->value)
-		|| !strstr (name, "/") )
+	if (!SV_FileSendable (name) || !SV_FileForVersion (name, sv_client->client_version))
 	{
 		MSG_WriteByte (&sv_client->netchan.message, 24 /* Kingpin svc_download */);
 		MSG_WriteShort (&sv_client->netchan.message, -1);
@@ -795,25 +798,8 @@ void SV_BeginDownload_f(void)
 	if (Cmd_Argc() > 2)
 		offset = atoi(Cmd_Argv(2)); // downloaded offset
 
-	// hacked by zoid to allow more conrol over download
-	// first off, a name and type of file the game downloads (FS_DownloadAllowed), or global allow check
-	if (!FS_DownloadAllowed (name) || !allow_download->value
-		// leading dot is no good
-		|| *name == '.' 
-		// leading slash bad as well, must be in subdir
-		|| *name == '/'
-		|| name[strlen(name)-1] == '/'
-		// next up, skin check
-		|| (SV_NameInDir (name, "players/") && !allow_download_players->value)
-		// now models
-		|| (SV_NameInDir (name, "models/") && !allow_download_models->value)
-		// now sounds
-		|| (SV_NameInDir (name, "sound/") && !allow_download_sounds->value)
-		// now maps (note special case for maps, must not be in pak)
-		|| (SV_NameInDir (name, "maps/") && !allow_download_maps->value)
-		// MUST be in a subdirectory	
-		|| !strstr (name, "/") )	
-	{	// don't allow anything with .. path
+	if (!SV_FileSendable (name) || !SV_FileForVersion (name, sv_client->client_version))
+	{
 		MSG_WriteByte (&sv_client->netchan.message, svc_download);
 		MSG_WriteShort (&sv_client->netchan.message, -1);
 		MSG_WriteByte (&sv_client->netchan.message, 0);
@@ -825,7 +811,6 @@ void SV_BeginDownload_f(void)
 
 	sv_client->downloadcount = offset;
 
-	// SV_LoadDownload: not a map from a pak file (special check for maps, ZOID), not a module's asset
 	if (!SV_LoadDownload (name)
 		// the resume offset must be inside the file
 		|| offset < 0 || offset > sv_client->downloadsize)
@@ -926,6 +911,7 @@ typedef struct
 {
 	char	*name;
 	void	(*func) (void);
+	qboolean	signon;		// protocol 32's sign-on and download: nothing over KPNP
 } ucmd_t;
 
 static void SV_Null_f (void)
@@ -951,13 +937,16 @@ static void SV_ServerRates_f (void)
 ==================
 SV_SetUpdateRate
 
-Sets a client's update rate to the highest the server offers up to want (10 below SV_FAST_RATE)
+Sets a client's update rate to the highest the server offers up to want (10 below SV_FAST_RATE); a KPNP client's
+stays the server's
 ==================
 */
 void SV_SetUpdateRate (client_t *cl, int want)
 {
 	int		fps, r;
 
+	if (cl->kpnp.id)
+		return;		// a KPNP client follows its level's tick: every server frame
 	fps = SV_SERVER_FPS;
 	if (want <= 0 || want > fps)
 		want = fps;
@@ -982,11 +971,11 @@ void SV_SetUpdateRate (client_t *cl, int want)
 ucmd_t ucmds[] =
 {
 	// auto issued
-	{"new", SV_New_f},
-	{"configstrings", SV_Configstrings_f},
-	{"baselines", SV_Baselines_f},
-	{"begin", SV_Begin_f},
-	{"spawnack", SV_SpawnAck_f},
+	{"new", SV_New_f, true},
+	{"configstrings", SV_Configstrings_f, true},
+	{"baselines", SV_Baselines_f, true},
+	{"begin", SV_Begin_f, true},
+	{"spawnack", SV_SpawnAck_f, true},
 
 	{"nextserver", SV_Nextserver_f},
 
@@ -997,13 +986,13 @@ ucmd_t ucmds[] =
 	{"sinfo", SV_ServerRates_f},
 
 	// Kingpin chunked-download commands first, then the Quake II pair
-	{"download5", SV_BeginDownload5_f},
-	{"nextdl2", SV_NextDownloadChunk_f},
-	{"download2", SV_UpgradeRequired},
-	{"download3", SV_UpgradeRequired},
-	{"download4", SV_UpgradeRequired},
-	{"download", SV_BeginDownload_f},
-	{"nextdl", SV_NextDownload_f},
+	{"download5", SV_BeginDownload5_f, true},
+	{"nextdl2", SV_NextDownloadChunk_f, true},
+	{"download2", SV_UpgradeRequired, true},
+	{"download3", SV_UpgradeRequired, true},
+	{"download4", SV_UpgradeRequired, true},
+	{"download", SV_BeginDownload_f, true},
+	{"nextdl", SV_NextDownload_f, true},
 
 	// kpded2's client commands ("\x7Fp" from patched clients: "upd" is handled, "cmp" and the rest ignored; "\x7Fc" / "\x7Fn"
 	// cvar answers: nothing to do here); none is handed to the game, which would take them for chat
@@ -1013,6 +1002,17 @@ ucmd_t ucmds[] =
 
 	{NULL, NULL}
 };
+
+// a protocol 32 sign-on or download command from a KPNP client, which signs on through KPNP and downloads nothing:
+// counted, not run
+static qboolean SV_IgnoredOverKpnp (const ucmd_t *u)
+{
+	if (!u->signon || !sv_client->kpnp.id)
+		return false;
+	sv_client->kpnp.counts.signon_ignored++;
+	Com_DPrintf ("%s's \"%s\" ignored: KPNP client\n", sv_client->name, u->name);
+	return true;
+}
 
 /*
 ==================
@@ -1031,7 +1031,8 @@ void SV_ExecuteUserCommand (char *s)
 	for (u=ucmds ; u->name ; u++)
 		if (!strcmp (Cmd_Argv(0), u->name) )
 		{
-			u->func ();
+			if (!SV_IgnoredOverKpnp (u))
+				u->func ();
 			break;
 		}
 
@@ -1138,6 +1139,22 @@ void SV_ClientThink (client_t *cl, usercmd_t *cmd)
 
 
 
+/*
+==================
+SV_SetUserinfo
+
+The client's userinfo becomes s, cut to what the slot holds
+==================
+*/
+void SV_SetUserinfo (client_t *cl, const char *s, size_t len)
+{
+	if (len > sizeof(cl->userinfo) - 1)
+		len = sizeof(cl->userinfo) - 1;
+	memcpy (cl->userinfo, s, len);
+	cl->userinfo[len] = 0;
+	SV_UserinfoChanged (cl);
+}
+
 #define	MAX_STRINGCMDS	8
 /*
 ===================
@@ -1191,8 +1208,8 @@ void SV_ExecuteClientMessage (client_t *cl)
 			break;
 
 		case clc_userinfo:
-			strncpy (cl->userinfo, MSG_ReadString (&net_message), sizeof(cl->userinfo)-1);
-			SV_UserinfoChanged (cl);
+			s = MSG_ReadString (&net_message);
+			SV_SetUserinfo (cl, s, strlen (s));
 			break;
 
 		case clc_move:

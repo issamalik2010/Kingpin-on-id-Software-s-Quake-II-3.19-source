@@ -57,13 +57,7 @@ int SV_FindIndex (char *name, int start, int max, qboolean create)
 	snprintf (sv.configstrings[start+i], sizeof(sv.configstrings[i]), "%s", key);
 
 	if (sv.state != ss_loading)
-	{	// send the update to everyone
-		SZ_Clear (&sv.multicast);
-		MSG_WriteChar (&sv.multicast, svc_configstring);
-		MSG_WriteShort (&sv.multicast, start+i);
-		MSG_WriteString (&sv.multicast, name);
-		SV_Multicast (vec3_origin, MULTICAST_ALL_R);
-	}
+		SV_SendConfigstring (start+i, name);
 
 	return i;
 }
@@ -189,6 +183,7 @@ int SV_SkinIndex (int modelindex, char *name)
 		MSG_WriteString (&sv.multicast, skins);
 		MSG_WriteByte (&sv.multicast, len);
 		SV_Multicast (vec3_origin, MULTICAST_ALL_R);
+		SV_KpnpConfigstring (CS_MODELSKINS+modelindex);
 	}
 
 	return i;
@@ -472,6 +467,10 @@ void SV_SpawnServer (char *server, char *spawnpoint, server_state_t serverstate,
 	sv_loadinfo.valid = 1;
 	KPLOG (LA_MAP, LL_DEBUG, "map.entities", "ms=%d", sv_loadinfo.entities_ms);
 
+	// the level for KPNP clients
+	if (serverstate == ss_game)
+		SV_KpnpLevel (Cvar_VariableString ("game"), sv.name, sv.configstrings[CS_NAME], SV_DemoFrameMsec ());
+
 	Com_Printf ("-------------------------------------\n");
 }
 
@@ -612,6 +611,7 @@ void SV_InitGame (qboolean nogame)
 
 	// init network stuff
 	NET_Config ( (maxclients->value > 1) );
+	SV_KpnpStart ();
 
 	if (maxclients->value > 1)
 	{

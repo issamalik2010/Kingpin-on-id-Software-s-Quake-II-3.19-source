@@ -237,6 +237,42 @@ static void Host_State_f (void)
 	Com_Printf ("host_state client %d server %d\n", (int)cls.state, (int)Com_ServerState ());
 }
 
+// host_spoof ADDRESS WORD TEXT: a connectionless datagram "WORD\nTEXT\n" from ADDRESS reaches the client
+static void Host_Spoof_f (void)
+{
+	char	data[MAX_MSGLEN];
+	int		len;
+
+	if (Cmd_Argc () != 4)
+	{
+		Com_Printf ("usage: host_spoof ADDRESS WORD TEXT\n");
+		return;
+	}
+	len = snprintf (data, sizeof(data), "\377\377\377\377%s\n%s\n", Cmd_Argv (2), Cmd_Argv (3));
+	if (len < 0 || len >= (int)sizeof(data))
+	{
+		Com_Printf ("host_spoof: the text is too long\n");
+		return;
+	}
+	if (!Host_QueueForClient (Cmd_Argv (1), data, len + 1))
+		Com_Printf ("host_spoof: %s is no address\n", Cmd_Argv (1));
+}
+
+// host_netdrop MS: every datagram the server sends the client is lost for the next MS milliseconds of the virtual clock
+// (net_unix.c); what the client sends still arrives. A link that is down for a while (the scene kpnp_starved)
+static void Host_NetDrop_f (void)
+{
+	int		msec = atoi (Cmd_Argv (1));
+
+	if (Cmd_Argc () != 2 || msec < 1 || msec > 60000)
+	{
+		Com_Printf ("usage: host_netdrop MS (1 to 60000)\n");
+		return;
+	}
+	Host_NetDrop (msec);
+	Com_Printf ("host_netdrop %d\n", msec);
+}
+
 // the null renderer, loaded through its GetRefAPIEx as the engine loads a renderer library (sdl/vid_sdl.c), with
 // the imports it uses
 void VID_Init (void)
@@ -264,6 +300,8 @@ void VID_Init (void)
 	Cmd_AddCommand ("host_unprep", Host_Unprep_f);
 	Cmd_AddCommand ("host_regs", Host_Regs_f);
 	Cmd_AddCommand ("host_state", Host_State_f);
+	Cmd_AddCommand ("host_spoof", Host_Spoof_f);
+	Cmd_AddCommand ("host_netdrop", Host_NetDrop_f);
 	Assets_AddCommands ();
 	Host_FrameEventsInit ();
 	Host_ScreenLayersInit ();

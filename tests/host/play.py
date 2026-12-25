@@ -15,6 +15,8 @@
 
 import argparse
 import hashlib
+import os
+import re
 import shutil
 import struct
 import subprocess
@@ -27,6 +29,7 @@ from pathlib import Path
 
 import cldiff
 import clscenes
+import twinstats
 
 ALL_SKIPPED = 77  # CTest's SKIP_RETURN_CODE
 # the server messages a demo holds before its first frame (qcommon/qcommon.h): the ones read here, and the frame
@@ -45,7 +48,25 @@ PLAY_SET = f"msec={MSEC}"  # how the demos are played
 # the client settings of a scene, pinned whatever their defaults: the frame loop, the update rate, prediction and
 # delta compression on, no footsteps
 SCENE_PROFILE = ("cl_async 0", "cl_maxfps 100", "cl_updaterate 0", "cl_predict 1", "cl_nodelta 0", "cl_footsteps 0")
-SCENE_SET = f"msec={MSEC} profile={hashlib.sha256(chr(10).join(SCENE_PROFILE).encode()).hexdigest()[:16]}"
+# a KPNP scene's server settings: with deathmatch 1, or the server makes maxclients 1 and KPNP never starts; whole
+# coordinates for protocol 32, so that the twin's origins are KPNP's (its one-byte steps add their error up); the spawn
+# data uncompressed, so that the twin's sign-on prints no note of it
+KPNP_SERVER = ("deathmatch 1", "maxclients 2", "sv_kpnp 1", "net_origin_offset 0", "net_compress 0")
+KPNP_RULES = Path(__file__).with_name("kpnp.rules")
+# the perf window of a KPNP scene's plays, in seconds: short, so that a play of a second has the server's send times
+# (twinstats.py); not one of the scene's settings: it moves no hash while the console shows no info lines (the host's
+# con_loglevel warn), and no KPNP scene shows them
+KPNP_PERF_WINDOW = "0.1"
+# a KPNP scene's own settings go into this file of the home folder, which the play runs with +exec
+KPNP_CFG = "kpnp_scene.cfg"
+KPKT = "kpkt "  # a client-state log's line for a KPNP datagram (clrec.c)
+CA_ACTIVE = 4  # the client state of a client in the game (client.h)
+# the keys of the logs' figures that are wall-clock times or depend on them (the close lines' and perf.window's): the
+# hashed logs (clrec.txt, and the server tests' svrec.txt) hold console text only as it is printed, and the host's
+# console shows warnings and worse, so none of these gets there; a play whose log has one fails
+WALL_CLOCK = re.compile(
+    r"\b(read_us|kpnp_tick_sum_ms|send_ms|send_kpnp_sum_ms|send_p32_sum_ms|rtt_smoothed_us|paced_ms|window_stalled_ms)="
+)
 REFDIGEST = "refdigest 1"
 # the null renderer's sections (tests/host/ref_null.c); the calls section depends on the compiler (the order in which it
 # evaluates a call's arguments that draw random numbers), the others do not
@@ -379,6 +400,7 @@ def play_demo(kphost: str, game: str, demo: Path, play: Path) -> int:
     play.mkdir(parents=True, exist_ok=True)
     args = ["--demo", demo.name, "--configstrings", str((play / "configstrings.txt").resolve())]
     args += ["--clrec", str((play / "clrec.txt").resolve()), "+set", "null_digest", "digest.txt"]
+    args += ["+set", "cl_kpnp", "0"]  # a demo of the original protocol, as it was recorded
     code = run_host(kphost, game, args, play, demo)
     written = play / "home" / ".kingpin" / "main" / "digest.txt"
     if written.is_file():
@@ -452,7 +474,8 @@ def cmd_generated(a: argparse.Namespace) -> int:
     rec = out / "record"
     rec.mkdir(parents=True)
     args = ["--at", str(RECORD_FROM), "record generated", "--at", str(SAY_AT), "say hello from the generated demo"]
-    args += ["--at", str(RECORD_TO), "stop", "--at", str(RECORD_TO + 1), "quit", "+map", GENERATED_MAP]
+    args += ["--at", str(RECORD_TO), "stop", "--at", str(RECORD_TO + 1), "quit"]
+    args += ["+set", "cl_kpnp", "0", "+map", GENERATED_MAP]  # a demo of the original protocol
     code = run_host(a.kphost, a.game, args, rec)
     demo = rec / "home" / ".kingpin" / "main" / "demos" / "generated.dm2"
     if code or not demo.is_file():
@@ -497,17 +520,39 @@ def write_scene(name: str, folder: Path) -> Path:
     return path
 
 
-def play_scene(kphost: str, game: str, scene: Path, play: Path) -> tuple[int, float]:
-    """one play of the scene in a new home folder with the scene profile: the digest and the client-state log; the
-    exit code and the seconds it took"""
+def scene_settings(sc: clscenes.Scene, *, twin: bool = False) -> tuple[str, ...]:
+    """the settings a scene is played with: the scene profile, and for a KPNP scene the server's and the client's. The
+    twin of a KPNP scene is played over protocol 32 with the same settings but cl_kpnp 0."""
+    if not sc.kpnp:
+        return SCENE_PROFILE
+    return (*SCENE_PROFILE, *KPNP_SERVER, f"cl_kpnp {0 if twin else 1}")
+
+
+def scene_set(sc: clscenes.Scene) -> str:
+    """the hash file's set line of a scene: the frame time and the hash of its settings"""
+    profile = hashlib.sha256(chr(10).join(scene_settings(sc)).encode()).hexdigest()[:16]
+    return f"msec={MSEC} profile={profile}"
+
+
+def play_scene(kphost: str, game: str, scene: Path, play: Path, *, twin: bool = False) -> tuple[int, float]:
+    """one play of the scene in a new home folder with its settings (scene_settings): the digest and the client-state
+    log; the exit code and the seconds it took"""
     play.mkdir(parents=True, exist_ok=True)
+    sc = clscenes.SCENES[scene.stem]()
     args = ["--scene", str(scene.resolve()), "--clrec", str((play / "clrec.txt").resolve())]
     args += ["+set", "null_digest", "digest.txt"]
-    for setting in SCENE_PROFILE:
+    settings = scene_settings(sc, twin=twin)
+    for setting in settings[: len(SCENE_PROFILE)]:
         args += ["+set", *setting.split()]
+    if not sc.kpnp:
+        args += ["+set", "cl_kpnp", "0"]  # the original protocol, which a client without the setting no longer asks for
+    home_files = dict(sc.home_files)
+    if sc.kpnp:
+        kpnp = (*settings[len(SCENE_PROFILE) :], f"perf_window {KPNP_PERF_WINDOW}")
+        home_files[KPNP_CFG] = "".join(f"set {setting}\n" for setting in kpnp)
+        args += ["+exec", KPNP_CFG]
     start = time.monotonic()
-    sc = clscenes.SCENES[scene.stem]()
-    code = run_host(kphost, game, args, play, downloaded=sc.downloaded, home_files=sc.home_files)
+    code = run_host(kphost, game, args, play, downloaded=sc.downloaded, home_files=home_files)
     seconds = time.monotonic() - start
     written = play / "home" / ".kingpin" / "main" / "digest.txt"
     if written.is_file():
@@ -517,6 +562,43 @@ def play_scene(kphost: str, game: str, scene: Path, play: Path) -> tuple[int, fl
         print(f"{scene.stem}: {errors[0]}")
         code = 1
     return code, seconds
+
+
+# ---- the KPNP scenes: the connection was KPNP, and what protocol 32 shows of the same scene ----
+
+
+def kpnp_problem(play: Path, *, kpnp: bool) -> str:
+    """what is wrong with a play's log of a KPNP scene: it must hold a kpkt line, so that the connection really was
+    KPNP, and no sequenced netchan datagram the client took (protocol 32 was spoken; one the netchan refused, a KPNP
+    datagram after the connection closed, was not); its twin's log must hold no kpkt line; "" when
+    nothing"""
+    lines = (play / "clrec.txt").read_text(errors="replace").splitlines()
+    has = any(line.startswith(KPKT) for line in lines)
+    if not kpnp:
+        return "the log of the protocol 32 twin holds a kpkt line" if has else ""
+    if not has:
+        return "the log holds no kpkt line: the connection was not KPNP"
+    netchan = [
+        x
+        for x in lines
+        if x.startswith(("pkt ", "out ")) and not x.startswith(("pkt oob ", "out oob ")) and " refused=1" not in x
+    ]
+    return f"the log holds a netchan datagram, {netchan[0]!r}: protocol 32 was spoken" if netchan else ""
+
+
+def compare_twin(name: str, kpnp: Path, twin: Path, limit: int, *, strict: bool = True) -> bool:
+    """the log of the KPNP play against its protocol 32 twin's, with kpnp.rules: true when every difference is one
+    the rules allow (cldiff.py's verdicts SAME, TINY and EXPECTED), or when strict is false, in which case the
+    differences are shown and nothing fails"""
+    logs = [cldiff.read_log(p / "clrec.txt") for p in (twin, kpnp)]
+    out: list[str] = []
+    verdict = cldiff.report(logs[0], logs[1], cldiff.read_rules(KPNP_RULES), limit, out)
+    if verdict in ("SAME", "TINY", "EXPECTED"):
+        return True
+    what = "FAIL" if strict else "note, not failed"
+    print(f"{name}: {what}: the log differs from its protocol 32 twin's ({verdict}; A is the twin, B the KPNP play)")
+    print("\n".join("  " + line for line in out))
+    return not strict
 
 
 def console_problem(scene: clscenes.Scene, play: Path) -> str:
@@ -538,6 +620,85 @@ def frame_problem(scene: clscenes.Scene, play: Path) -> str:
         return "the client-state log holds no frame line"
     short = [x for x in frames if scene.frame_text not in x]
     return f"a frame line lacks {scene.frame_text!r}: {short[0][:100]!r}" if short else ""
+
+
+def wall_clock_problem(log: Path) -> str:
+    """the first line of a hashed log (a client-state log, or the server tests' svrec.txt) that holds a wall-clock
+    figure; "" when none"""
+    wall = next((x for x in log.read_text(errors="replace").splitlines() if WALL_CLOCK.search(x)), "")
+    return f"the log that is hashed holds a wall-clock figure, {wall[:100]!r}" if wall else ""
+
+
+def log_problem(sc: clscenes.Scene, play: Path) -> str:
+    """what the play's structured log (last-run.log) lacks of the scene's lines, or holds of its never lines or counts;
+    "" when nothing"""
+    if not (sc.log or sc.log_never or sc.log_count):
+        return ""
+    lines = twinstats.log_lines(play / "home")
+    if lines is None:
+        return f"the play left no {twinstats.LOG}"
+    for pattern in sc.log:
+        if not any(re.search(pattern, x) for x in lines):
+            return f"no event of the log matches {pattern!r}"
+    for pattern in sc.log_never:
+        hit = next((x for x in lines if re.search(pattern, x)), "")
+        if hit:
+            return f"an event of the log matches {pattern!r}: {hit[:200]!r}"
+    for pattern, count in sc.log_count.items():
+        n = sum(1 for x in lines if re.search(pattern, x))
+        if n != count:
+            return f"{n} events of the log match {pattern!r}, not {count}"
+    return ""
+
+
+def once_problem(sc: clscenes.Scene, play: Path) -> str:
+    """the first console line of the scene's once list that does not appear exactly once; "" when none"""
+    if not sc.once:
+        return ""
+    lines = (play / "console.log").read_text(errors="replace").splitlines()
+    for text in sc.once:
+        n = lines.count(text)
+        if n != 1:
+            return f"the console shows {text!r} {n} times, not once"
+    return ""
+
+
+def frame_ends_problem(sc: clscenes.Scene, play: Path) -> str:
+    """the last frame line of the client-state log lacks the scene's last_frame_text, or its gap check fails (see
+    gap_problem); "" when nothing"""
+    if not (sc.last_frame_text or sc.gap_ticks):
+        return ""
+    lines = (play / "clrec.txt").read_text(errors="replace").splitlines()
+    frames = [x for x in lines if x.startswith("frame ")]
+    if sc.last_frame_text and (not frames or sc.last_frame_text not in frames[-1]):
+        return f"the last frame line lacks {sc.last_frame_text!r}: {frames[-1][:100] if frames else ''!r}"
+    return gap_problem(sc.gap_ticks, lines) if sc.gap_ticks else ""
+
+
+def gap_problem(gap_ticks: int, lines: list[str]) -> str:
+    """the client-state log's longest stretch without a frame line (lines) is shorter than gap_ticks or has a tick that
+    is not in the game or draws no entity; "" when not"""
+    best: list[str] = []
+    run: list[str] | None = None  # the ticks since the last frame line (none before the first)
+    for line in lines:
+        if line.startswith("frame "):
+            if run is not None and len(run) > len(best):
+                best = run
+            run = []
+        elif line.startswith("tick ") and run is not None:
+            run.append(line)
+    if len(best) < gap_ticks:
+        return f"the longest stretch between two frame lines is {len(best)} ticks, fewer than {gap_ticks}"
+    for tick in best:
+        words = dict(w.split("=", 1) for w in tick.split() if "=" in w)
+        if words.get("state") != str(CA_ACTIVE) or words.get("ents", "-") == "-":
+            return f"a tick between two frame lines is not in the game with entities drawn: {tick[:140]!r}"
+    return ""
+
+
+def scene_checks_problem(sc: clscenes.Scene, play: Path) -> str:
+    """what a play lacks of the scene's log, once and frame-end checks; "" when nothing (or the scene has none)"""
+    return log_problem(sc, play) or once_problem(sc, play) or frame_ends_problem(sc, play)
 
 
 def check_like(a: argparse.Namespace, name: str, like: str, play: Path, out: Path) -> bool:
@@ -569,28 +730,79 @@ def check_like(a: argparse.Namespace, name: str, like: str, play: Path, out: Pat
     return True
 
 
+def show_twin_numbers(name: str, kpnp: Path, twin: Path, *, write: bool) -> None:
+    """prints the numbers of a KPNP scene's play and its twin (twinstats.py), with write also into the scene's folder
+    (the twin's parent). Reported, never checked: a table that cannot be made fails nothing"""
+    try:
+        lines = twinstats.report(name, twin.parent, kpnp, twin) if write else twinstats.table(name, twin, kpnp)
+    except (OSError, ValueError, KeyError) as err:
+        print(f"{name}: the twin's numbers were not reported: {err!r}")
+        return
+    print("\n".join(lines))
+
+
+def check_twin(a: argparse.Namespace, name: str, scene: Path, kpnp: Path, twin: Path, *, strict: bool = True) -> bool:
+    """plays a KPNP scene over protocol 32 (its twin: the same settings with cl_kpnp 0) and compares the two logs (with
+    strict false, the differences are only shown); the numbers of the two plays are reported (twinstats.py), not
+    checked"""
+    code, _ = play_scene(a.kphost, a.game, scene, twin, twin=True)
+    if code:
+        print(f"{name}: FAIL: the protocol 32 twin ended with {code} (see {twin / 'console.log'})")
+        return False
+    problem = wall_clock_problem(twin / "clrec.txt") or kpnp_problem(twin, kpnp=False)
+    if problem:
+        print(f"{name}: FAIL: {problem} (see {twin / 'clrec.txt'})")
+        return False
+    same = compare_twin(name, kpnp, twin, a.limit, strict=strict)
+    show_twin_numbers(name, kpnp, twin, write=True)
+    return same
+
+
+def checked_play(a: argparse.Namespace, name: str, scene: Path, play: Path) -> float | None:
+    """one play of a scene: the seconds it took, or None (with the failure printed) when it ended with an error, its
+    console lacks a line of the scene's prints or holds its never text, a frame line lacks its frame text, the hashed
+    log holds a wall-clock figure, a KPNP scene's connection was not KPNP, or the play fails the scene's log, once or
+    frame-end checks"""
+    sc = clscenes.SCENES[name]()
+    code, seconds = play_scene(a.kphost, a.game, scene, play)
+    if code:
+        print(f"{name}: FAIL: {play.name} ended with {code} (see {play / 'console.log'})")
+        return None
+    problem = console_problem(sc, play) or frame_problem(sc, play)
+    if problem:
+        print(f"{name}: FAIL: {play.name}: {problem} (see {play / 'console.log'})")
+        return None
+    problem = wall_clock_problem(play / "clrec.txt") or (kpnp_problem(play, kpnp=True) if sc.kpnp else "")
+    if problem:
+        print(f"{name}: FAIL: {play.name}: {problem} (see {play / 'clrec.txt'})")
+        return None
+    problem = scene_checks_problem(sc, play)
+    if problem:
+        print(f"{name}: FAIL: {play.name}: {problem} (see {play})")
+        return None
+    return seconds
+
+
 def check_scene(a: argparse.Namespace, name: str, out: Path, hashes: Hashes | None) -> str:
     """plays the scene twice, each time in a new home folder: both plays must end without an error, show the scene's
     prints and none of its never text, and give the same digest and client-state log, and the log's hashes must be
-    its hash file's. Returns "ok" or "fail"."""
+    its hash file's. A KPNP scene's logs must hold a kpkt line, and its log is compared with its protocol 32 twin's.
+    Returns "ok" or "fail"."""
     scene = write_scene(name, out)
     sc = clscenes.SCENES[name]()
     plays, times = [], []
     for n in (1, 2):
         play = out / f"play{n}"
-        code, seconds = play_scene(a.kphost, a.game, scene, play)
-        if code:
-            print(f"{name}: FAIL: play {n} ended with {code} (see {play / 'console.log'})")
-            return "fail"
-        problem = console_problem(sc, play) or frame_problem(sc, play)
-        if problem:
-            print(f"{name}: FAIL: play {n}: {problem} (see {play / 'console.log'})")
+        seconds = checked_play(a, name, scene, play)
+        if seconds is None:
             return "fail"
         plays.append(play)
         times.append(seconds)
     if not same_plays(name, plays) or (sc.like and not check_like(a, name, sc.like, plays[0], out / "like")):
         return "fail"
-    result = check_hashes(name, plays[0], scene, a.game, hashes, play_set=SCENE_SET) if hashes else "ok"
+    if sc.kpnp and sc.twin and not check_twin(a, name, scene, plays[0], out / "twin", strict=not sc.report_twin):
+        return "fail"
+    result = check_hashes(name, plays[0], scene, a.game, hashes, play_set=scene_set(sc)) if hashes else "ok"
     if not result.startswith("ok"):
         print(f"{name}: FAIL: {result}")
         print(f"  play.py explain --kphost KPHOST --game DIR --scene {name} --hashes {a.hashes} --out DIR")
@@ -630,11 +842,27 @@ def cmd_scenes(a: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_twins(a: argparse.Namespace) -> int:
+    """prints the numbers of each KPNP scene's play and its twin that a run of the scenes left in --out
+    (twinstats.py)"""
+    out = Path(a.out)
+    names = [n for n in clscenes.SCENES if (out / n / "play1").is_dir() and (out / n / "twin").is_dir()]
+    for name in names:
+        show_twin_numbers(name, out / name / "play1", out / name / "twin", write=False)
+    if not names:
+        print(f"no KPNP scene's twin in {out}")
+    return 0
+
+
 def explain_scene(a: argparse.Namespace, name: str, out: Path) -> None:
     """the field diff of a failed scene against kphost at its hash file's commit, printed and written to out.txt"""
     out.mkdir(parents=True, exist_ok=True)
     scene = write_scene(name, out)
     hash_file = Path(a.hashes) / f"{name}.clhash"
+    configure = kpnp_configure(name)
+    if configure is None:
+        print(f"{name}: not explained: set KP_KPNP_DIR to the library, the reference build of a KPNP scene needs it")
+        return
     lines, _ = explain(
         a.kphost,
         hash_file,
@@ -644,6 +872,7 @@ def explain_scene(a: argparse.Namespace, name: str, out: Path) -> None:
         rules=[],
         limit=a.limit,
         play=lambda exe, play: play_scene(exe, a.game, scene, play)[0],
+        configure=configure,
     )
     text = "\n".join([f"scene {name}", *lines]) + "\n"
     out.with_suffix(".txt").write_text(text)
@@ -864,9 +1093,18 @@ def git(*args: str) -> str:
     return p.stdout.strip()
 
 
-def reference_host(commit: str, preset: str, cache: Path) -> Path:
-    """kphost built at the commit with the preset (kept in cache for the next time)"""
-    root = cache / f"{commit[:12]}-{preset}"
+def kpnp_configure(name: str) -> tuple[str, ...] | None:
+    """the configure arguments the reference build of a scene needs: those of a KPNP scene name the library
+    (KP_KPNP_DIR in the environment); None for a KPNP scene when it is not set"""
+    if not clscenes.SCENES[name]().kpnp:
+        return ()
+    library = os.environ.get("KP_KPNP_DIR", "")
+    return (f"-DKP_KPNP_DIR={library}",) if library else None
+
+
+def reference_host(commit: str, preset: str, cache: Path, configure: tuple[str, ...] = ()) -> Path:
+    """kphost built at the commit with the preset and the configure arguments (kept in cache for the next time)"""
+    root = cache / f"{commit[:12]}-{preset}{'-kpnp' if configure else ''}"
     exe = root / "build" / "tests" / "host" / "kphost"
     if exe.is_file():
         return exe
@@ -878,7 +1116,7 @@ def reference_host(commit: str, preset: str, cache: Path) -> Path:
     subprocess.run(["tar", "-x", "-C", str(src)], input=archive.stdout, check=True)  # noqa: S603, S607
     with (root / "build.log").open("w") as log:
         for step in (
-            ["cmake", "--preset", preset, "-S", str(src), "-B", str(build), "-DKP_BUILD_TESTS=ON"],
+            ["cmake", "--preset", preset, "-S", str(src), "-B", str(build), "-DKP_BUILD_TESTS=ON", *configure],
             ["cmake", "--build", str(build), "--target", "kphost"],
         ):
             subprocess.run(step, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
@@ -895,6 +1133,7 @@ def explain(
     rules: list[cldiff.Rule],
     limit: int,
     play: Callable[[str, Path], int],
+    configure: tuple[str, ...] = (),
     log: str = "clrec.txt",
     prepare: Callable[[cldiff.Log], cldiff.Log] | None = None,
 ) -> tuple[list[str], str]:
@@ -910,7 +1149,7 @@ def explain(
     lines = [f"A: {commit} ({preset})", f"B: {kphost}"]
     if git("status", "--porcelain", "--", str(path.resolve())):
         lines.insert(0, f"{path} has changes that are not committed: the reference is {commit}, the last commit of it")
-    plays = {"reference": reference_host(commit, preset, cache), "new": Path(kphost)}
+    plays = {"reference": reference_host(commit, preset, cache, configure), "new": Path(kphost)}
     for which, exe in plays.items():
         code = play(str(exe.resolve()), out / which)
         if code:
@@ -933,19 +1172,32 @@ def cmd_explain(a: argparse.Namespace) -> int:
             return 2
         scene = write_scene(a.scene, out)
         name = a.scene
+        configure = kpnp_configure(name)
+        if configure is None:
+            print("set KP_KPNP_DIR to the library: the reference build of a KPNP scene needs it")
+            return 2
 
         def play(exe: str, folder: Path) -> int:
             return play_scene(exe, a.game, scene, folder)[0]
     else:
         demo = Path(a.demo)
         name = demo.stem
+        configure = ()
 
         def play(exe: str, folder: Path) -> int:
             return play_demo(exe, a.game, demo, folder)
 
     hash_file = Path(a.hashes) / f"{name}.clhash"
     lines, verdict = explain(
-        a.kphost, hash_file, out=out, cache=out / "cache", commit=a.commit, rules=rules, limit=a.limit, play=play
+        a.kphost,
+        hash_file,
+        out=out,
+        cache=out / "cache",
+        commit=a.commit,
+        rules=rules,
+        limit=a.limit,
+        play=play,
+        configure=configure,
     )
     print("\n".join(lines))
     return 0 if verdict in ("SAME", "TINY", "EXPECTED") else 1
@@ -973,6 +1225,9 @@ def add_scene_commands(sub: "argparse._SubParsersAction[argparse.ArgumentParser]
     so.add_argument("name", nargs="?", default="")
     so.add_argument("--names", action="store_true", help="print the scenes' names instead")
     so.set_defaults(run=cmd_scene)
+    tw = sub.add_parser("twins", help="print each KPNP scene's numbers against its protocol 32 twin's")
+    tw.add_argument("--out", required=True, help="the --out of a run of the scenes")
+    tw.set_defaults(run=cmd_twins)
 
 
 def main() -> int:

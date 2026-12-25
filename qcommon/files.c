@@ -52,6 +52,7 @@ typedef struct
 	char	name[MAX_QPATH];
 	int		filepos, filelen;
 	qboolean	config;		// a file of a downloaded pak that only exec reads (FS_LoadExecFile); the rest of the engine does not see it
+	qboolean	beside;		// a model or file beside one (.glb .md3 .frames .eject) of a downloaded pak: found only while no original of its model is installed
 } packfile_t;
 
 typedef struct pack_s
@@ -156,7 +157,7 @@ int FS_rename (const char *from, const char *to)
 {
 	char	name1[MAX_OSPATH * 2], name2[MAX_OSPATH * 2];
 
-	return rename (FS_DiskPath (name1, from), FS_DiskPath (name2, to));
+	return Sys_Rename (FS_DiskPath (name1, from), FS_DiskPath (name2, to));
 }
 
 int FS_remove (const char *path)
@@ -278,7 +279,7 @@ typedef struct
 	int					kind;		// FS_HIT_*
 	qboolean			linked;		// the name is a link's, whether its file is there or not
 	qboolean			onmain;		// the sound loader thread's search met a module source before a hit: the main thread loads
-	qboolean			serverall;	// an entry a module inserted as a server's, or a pak that arrived by download
+	qboolean			serverall;	// an entry a module inserted as a server's, a pak that arrived by download
 	int					rank;		// the game directory's (0 for a link's file)
 	char				path[MAX_OSPATH * 2];	// a link's or a folder's file on disk (a folder's name is up to MAX_OSPATH - 11 and the file's name below it)
 	const char			*folder;	// a folder's: the folder
@@ -290,6 +291,10 @@ typedef struct
 #define FS_SEARCH_CONFIG	1	// the config files of a downloaded pak, and of a server's module asset, are found too (exec's second search)
 #define FS_SEARCH_STREAM	2	// module sources are not asked: the file is opened as a FILE (FS_FOpenFile)
 #define FS_SEARCH_THREAD	4	// the sound loader thread's: no module code, no guard, no line
+
+const char *const	fs_original_types[2] = { ".mdx", ".md2" };
+
+static qboolean FS_OriginalInstalled (const char *name);
 
 /*
 The name in one entry of the path: a folder's file (the hit's *file is open: the caller closes it) or a pak's file. Prints nothing and
@@ -306,7 +311,8 @@ static qboolean FS_SearchEntry (const searchpath_t *search, char *filename, qboo
 	// look through all the pak file elements
 		pak = search->pack;
 		for (i=0 ; i<pak->numfiles ; i++)
-			if (!Q_strcasecmp (pak->files[i].name, filename) && (config || !pak->files[i].config))
+			if (!Q_strcasecmp (pak->files[i].name, filename) && (config || !pak->files[i].config)
+				&& (!pak->files[i].beside || !FS_OriginalInstalled (filename)))
 			{	// found it!
 				hit->kind = FS_HIT_PACK;
 				hit->rank = search->gamedir_rank;
@@ -328,6 +334,39 @@ static qboolean FS_SearchEntry (const searchpath_t *search, char *filename, qboo
 	hit->rank = search->gamedir_rank;
 	hit->folder = search->filename;
 	return true;
+}
+
+/*
+An original of the model whose new-format file, or file beside one, is name (name without its type, with .mdx or .md2) is in a folder or pak of the
+path, a downloaded pak's included. Each entry of fs_searchpaths is asked directly: no module source, no link, no guard and no line, so
+the sound loader thread may run it. It does not see a link's file or a module's source.
+*/
+static qboolean FS_OriginalInstalled (const char *name)
+{
+	const searchpath_t	*s;
+	const char	*file = strrchr (name, '/'), *type = strrchr (file ? file : name, '.');
+	char		original[MAX_QPATH];
+	fshit_t		hit;
+	FILE		*f;
+	int			i;
+
+	if (!type)
+		return false;
+	for (i = 0 ; i < (int)(sizeof(fs_original_types) / sizeof(fs_original_types[0])) ; i++)
+	{
+		if (snprintf (original, sizeof(original), "%.*s%s", (int)(type - name), name, fs_original_types[i]) >= (int)sizeof(original))
+			continue;
+		for (s = fs_searchpaths ; s ; s = s->next)
+		{
+			f = NULL;
+			if (!FS_SearchEntry (s, original, false, &hit, &f))
+				continue;
+			if (f)
+				fclose (f);
+			return true;
+		}
+	}
+	return false;
 }
 
 /*
@@ -363,9 +402,9 @@ static qboolean FS_SearchList (char *filename, int flags, fshit_t *hit, FILE **f
 }
 
 /*
-The one search of the path by name (FS_OpenFile, FS_FileGamedir): links first, then each folder and pak in turn (the assembled
-list's order when there is one). The hit says which of them has the file. *file is a folder's or link's file, open (the caller
-closes it), else NULL. flags: FS_SEARCH_*. Prints nothing and writes no global: the sound loader thread runs it.
+The one search of the path by name (FS_OpenFile, FS_FileGamedir), unless the asset sources refuse every name: links first, then
+each folder and pak in turn (the assembled list's order when there is one). The hit says which of them has the file. *file is a folder's or link's file, open (the caller closes it), else NULL. flags: FS_SEARCH_*. Prints nothing and writes
+no global: the sound loader thread runs it.
 */
 static qboolean FS_Search (char *filename, int flags, fshit_t *hit, FILE **file)
 {
@@ -381,7 +420,7 @@ static qboolean FS_Search (char *filename, int flags, fshit_t *hit, FILE **file)
 	if (!(flags & FS_SEARCH_THREAD) && FS_SourcesActive () && FS_SourcesRefuse (filename))
 		return false;
 
-	// check for links first
+	// check for links
 	for (link = fs_links ; link ; link=link->next)
 	{
 		if (!strncmp (filename, link->from, link->fromlength))
@@ -823,18 +862,35 @@ qboolean FS_MarkDownloadedPak (const char *packfile)
 
 static qboolean FS_ConfigAllowed (const char *name);
 
-// the files of a pak that arrived by download: only the types of file that can be downloaded are kept, the other entries
-// (scripts, the readers' file types) are ignored, as they would not have been downloaded as files. The files a mod's
-// config is (a name with any or no extension, as a mod execs it) stay as config files that only exec reads; program
-// libraries do not. Returns how many are kept, at the front of files.
+// the types of file the game downloads, each in the folders it is kept in (FS_DownloadAllowed)
+typedef struct
+{
+	const char				*ext;
+	const char *const		*folders;
+	qboolean				beside;		// a model or file beside one that a downloaded pak's original hides (FS_KeepDownloadTypes)
+} fsdltype_t;
+
+static const fsdltype_t *FS_DownloadType (const char *name);
+
+/*
+The files of a pak that arrived by download: only the types of file that can be downloaded are kept, the other entries
+(scripts, the readers' file types) are ignored, as they would not have been downloaded as files. The files a mod's
+config is (a name with any or no extension, as a mod execs it) stay as config files that only exec reads; program
+libraries do not. A model or file beside a model in the renderer's other formats (.glb .md3 .frames .eject) is found
+only while no original of its model (.mdx, .md2) is installed, the pak's own included (FS_SearchEntry): a download never
+stands in for an installed model for good. Returns how many are kept, at the front of files.
+*/
 static int FS_KeepDownloadTypes (const char *packfile, packfile_t *files, int numfiles)
 {
+	const fsdltype_t	*type;
 	int		i, kept = 0;
 
 	for (i=0 ; i<numfiles ; i++)
 	{
-		files[i].config = !FS_DownloadAllowed (files[i].name) && FS_ConfigAllowed (files[i].name);
-		if (files[i].config || FS_DownloadAllowed (files[i].name))
+		type = FS_DownloadType (files[i].name);
+		files[i].config = !type && FS_ConfigAllowed (files[i].name);
+		files[i].beside = type && type->beside;
+		if (files[i].config || type)
 			files[kept++] = files[i];
 	}
 	if (kept < numfiles)
@@ -1270,7 +1326,7 @@ qboolean FS_HasFiles (char *dir, char *ext)
 }
 
 // a name that can reach outside the game folders: "..", a leading / or backslash, or a ':' (a drive or a stream)
-static qboolean FS_NameLeavesGame (const char *name)
+qboolean FS_NameLeavesGame (const char *name)
 {
 	return strstr (name, "..") || name[0] == '/' || name[0] == '\\' || strchr (name, ':');
 }
@@ -1335,6 +1391,7 @@ static const char *const fs_dl_models[] = {"models/", "players/", "sprites/", NU
 static const char *const fs_dl_images[] = {"textures/", "env/", "pics/", "models/", "players/", "sprites/", NULL};
 static const char *const fs_dl_sounds[] = {"sound/", NULL};
 static const char *const fs_dl_players[] = {"players/", NULL};
+static const char *const fs_dl_meshes[] = {"models/", "players/", NULL};
 
 static qboolean FS_InFolders (const char *name, const char *const *folders)
 {
@@ -1376,45 +1433,52 @@ static qboolean FS_ConfigAllowed (const char *name)
 	return true;
 }
 
+static const fsdltype_t	fs_dl_types[] = {
+	{".bsp", fs_dl_maps}, {".md2", fs_dl_models}, {".mdx", fs_dl_models}, {".sp2", fs_dl_models},
+	{".glb", fs_dl_meshes, true}, {".md3", fs_dl_meshes, true}, {".frames", fs_dl_meshes, true}, {".eject", fs_dl_meshes, true},
+	{".tga", fs_dl_images}, {".pcx", fs_dl_images}, {".png", fs_dl_images}, {".jpg", fs_dl_images},
+	{".wav", fs_dl_sounds}, {".ogg", fs_dl_sounds}, {".pak", NULL}
+};
+static const fsdltype_t	fs_dl_lists = {NULL, fs_dl_players};	// skinfolder.txt and extras.txt
+
+// the row of a name that may be downloaded (FS_DownloadAllowed), or NULL
+static const fsdltype_t *FS_DownloadType (const char *name)
+{
+	const char	*file, *ext;
+	int			i;
+
+	if (!name[0] || FS_NameLeavesGame (name) || strchr (name, '\\'))
+		return NULL;
+	file = strrchr (name, '/');
+	file = file ? file + 1 : name;
+	ext = strrchr (file, '.');
+	if (!ext)
+		return NULL;
+	for (i = 0 ; i < (int)(sizeof(fs_dl_types) / sizeof(fs_dl_types[0])) ; i++)
+		if (!Q_stricmp ((char *)ext, (char *)fs_dl_types[i].ext))
+			return FS_InFolders (name, fs_dl_types[i].folders) ? &fs_dl_types[i] : NULL;
+	if (!Q_stricmp ((char *)file, "skinfolder.txt") || !Q_stricmp ((char *)file, "extras.txt"))
+		return FS_InFolders (name, fs_dl_lists.folders) ? &fs_dl_lists : NULL;
+	return NULL;
+}
+
 /*
 ================
 FS_DownloadAllowed
 
 True when a file of this name may be downloaded from a server (the client asks for it, the server offers it): the types the game fetches
 by itself, which the client asks for in CL_RequestNextDownload, each in the folders the game keeps that type in. Maps (.bsp: maps/),
-models (.md2 .mdx .sp2: models/, players/, sprites/), images (.tga .pcx .png .jpg: textures/, env/, pics/, models/, players/, sprites/),
+models (.md2 .mdx .sp2: models/, players/, sprites/), the renderer's other model formats and their files beside a model (.glb .md3
+.frames .eject: models/, players/; never .gltf, whose data are in other files, or .props, a player's own setting), images (.tga .pcx .png .jpg: textures/, env/, pics/, models/, players/, sprites/),
 sounds (.wav .ogg: sound/), PAK files (.pak: the game folder itself) and the player model lists skinfolder.txt and extras.txt (players/).
 Never a program library or a script, and never a name without a type. A name that can reach outside the game folders (FS_NameLeavesGame) or
-has a backslash is refused too.
+has a backslash is refused too. In a pak that arrived by download, a file of the renderer's other model formats is found only while no
+original of its model is installed (FS_KeepDownloadTypes).
 ================
 */
 qboolean FS_DownloadAllowed (const char *name)
 {
-	static const struct
-	{
-		const char				*ext;
-		const char *const		*folders;
-	} types[] = {
-		{".bsp", fs_dl_maps}, {".md2", fs_dl_models}, {".mdx", fs_dl_models}, {".sp2", fs_dl_models},
-		{".tga", fs_dl_images}, {".pcx", fs_dl_images}, {".png", fs_dl_images}, {".jpg", fs_dl_images},
-		{".wav", fs_dl_sounds}, {".ogg", fs_dl_sounds}, {".pak", NULL}
-	};
-	const char	*file, *ext;
-	int			i;
-
-	if (!name[0] || FS_NameLeavesGame (name) || strchr (name, '\\'))
-		return false;
-	file = strrchr (name, '/');
-	file = file ? file + 1 : name;
-	ext = strrchr (file, '.');
-	if (!ext)
-		return false;
-	for (i = 0 ; i < (int)(sizeof(types) / sizeof(types[0])) ; i++)
-		if (!Q_stricmp ((char *)ext, (char *)types[i].ext))
-			return FS_InFolders (name, types[i].folders);
-	if (!Q_stricmp ((char *)file, "skinfolder.txt") || !Q_stricmp ((char *)file, "extras.txt"))
-		return FS_InFolders (name, fs_dl_players);
-	return false;
+	return FS_DownloadType (name) != NULL;
 }
 
 /*
@@ -1812,7 +1876,7 @@ What follows a change of the asset sources: the client frees its images (the ren
 the collision map reads a file of the same name again, and the engine parts are told. A reassembly asked for during it is refused
 ================
 */
-static void FS_SourcesChanged (void)
+void FS_SourcesChanged (void)
 {
 	FS_SourcesNotifying (1);
 	CL_SourcesChanged ();

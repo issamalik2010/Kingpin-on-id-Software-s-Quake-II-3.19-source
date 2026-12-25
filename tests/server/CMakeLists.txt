@@ -1,11 +1,18 @@
 # The server scenarios (tests/README.md, "The server scenarios"): the scripted clients' library, which kphost links, the
 # server diff's own tests and a test per scenario.
 
-add_library(kpsvclient STATIC svclient.c svin.c)
+# a client's KPNP side (the option kpnp) with libkpnp, a stand-in without it
+if(KP_KPNP_DIR)
+	set(_svkpnp svkpnp.c)
+else()
+	set(_svkpnp svkpnp_null.c)
+endif()
+add_library(kpsvclient STATIC svclient.c svin.c ${_svkpnp})
 # compiled as the engine is: its definitions and its generated headers
 target_compile_definitions(kpsvclient PRIVATE $<TARGET_PROPERTY:kingpin,COMPILE_DEFINITIONS>)
 target_include_directories(kpsvclient PRIVATE $<TARGET_PROPERTY:kingpin,INCLUDE_DIRECTORIES>)
 add_dependencies(kpsvclient kp_buildid)
+target_link_libraries(kpsvclient PRIVATE ${KP_KPNP_LIBRARIES})
 
 set(_svplay "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/svplay.py")
 set(_game "${CMAKE_CURRENT_BINARY_DIR}/../host/game")
@@ -16,6 +23,10 @@ set_tests_properties(server.diff PROPERTIES LABELS "server;generated;selftest" T
 execute_process(COMMAND ${_svplay} scenario --names OUTPUT_VARIABLE _scenarios COMMAND_ERROR_IS_FATAL ANY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/svscenes.py")
 string(REPLACE "\n" ";" _scenarios "${_scenarios}")
+# the KPNP scenarios need a build with libkpnp (cmake/kpnp.cmake)
+if(NOT KP_KPNP_DIR)
+	list(FILTER _scenarios EXCLUDE REGEX "^kpnp_")
+endif()
 foreach(_scenario IN LISTS _scenarios)
 	if(_scenario)
 		add_test(NAME server.scenario.${_scenario}
@@ -26,6 +37,32 @@ foreach(_scenario IN LISTS _scenarios)
 			LABELS "server;generated;scenarios" TIMEOUT 60)
 	endif()
 endforeach()
+# a build with libkpnp plays every protocol 32 scenario a second time with sv_kpnp 1: the same hashes, but for the key
+# kpnp a status reply then holds, which the play leaves out. Not the scenarios of a level that is not open: with sv_kpnp 1
+# a refusal carries KPNP's ending and the console's line names KPNP clients, and those scenarios have KPNP twins of their
+# own
+set(_kpnp_differ closed_level_refusal closed_level_by_areas closed_level_by_lightmap closed_level_short_request
+	closed_level_change closed_level_change_quiet)
+if(KP_KPNP_DIR)
+	foreach(_scenario IN LISTS _scenarios)
+		if(_scenario AND NOT _scenario MATCHES "^kpnp_" AND NOT _scenario IN_LIST _kpnp_differ)
+			add_test(NAME server.scenario.${_scenario}.sv_kpnp
+				COMMAND ${_svplay} scenarios --kphost $<TARGET_FILE:kphost> --game "${_game}"
+					--out "${CMAKE_CURRENT_BINARY_DIR}/out/scenarios_sv_kpnp" --hashes "${CMAKE_CURRENT_SOURCE_DIR}/hashes"
+					--only ${_scenario} --set sv_kpnp 1 --drop-kpnp)
+			set_tests_properties(server.scenario.${_scenario}.sv_kpnp PROPERTIES FIXTURES_REQUIRED host_data
+				LABELS "server;generated;scenarios" TIMEOUT 60)
+		endif()
+	endforeach()
+endif()
+# the twin runs: the same scripted play over protocol 32 and over KPNP at several client counts, with the figures of
+# each; only in the label twin, so that the server and scenes runs leave it out
+if(KP_KPNP_DIR)
+	add_test(NAME server.twin
+		COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/svtwin.py" --kphost $<TARGET_FILE:kphost>
+			--game "${_game}" --out "${CMAKE_CURRENT_BINARY_DIR}/out/twin")
+	set_tests_properties(server.twin PROPERTIES FIXTURES_REQUIRED host_data LABELS "twin" TIMEOUT 3600)
+endif()
 # join_leave against the stub game loaded as a game library: the same hashes as with the stub game linked in. The
 # library is also the probe of the extension interface (KP-RFC 0002): kphost registers a test extension, the library's
 # Init ends the scenario if a lookup gave a wrong answer, and SetGameExtensions changes nothing the scenario sees

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "../qcommon/qcommon.h"
 #include "../game/game.h"
+#include "../qcommon/msg_kpnp.h"
 
 //=============================================================================
 
@@ -127,6 +128,42 @@ typedef struct
 #define	LATENCY_COUNTS	16
 #define	RATE_MESSAGES	10
 
+// a KPNP client's connection (sv_kpnp.c); all zero for a protocol 32 client
+typedef struct
+{
+	uint32_t		id;				// the connection's identifier; 0: a protocol 32 client
+	int				answered;		// curtime of the first accepting answer of the identifier: its HELLO is due within
+									// a time, which an answer repeated for a lost one does not restart
+	qboolean		hello;			// the client's HELLO has arrived (the library's CONNECTED)
+	qboolean		level_due;		// its level did not fit the connection yet: queued again after the next poll
+	uint32_t		max_entities;	// entity numbers the client can hold: its view is cut below this
+	uint64_t		input_applied;	// the number of the newest command taken from the client
+	qboolean		entered;		// the client has entered the current level (the library's ENTER)
+	qboolean		overflowed;		// a reliable unit could not be queued: the client is dropped at the next send
+	msgk_level_log_t	level;		// its level's sign-on, for the kpnp.level event
+	msgk_counts_t	counts;			// what it carried, for the kpnp.closed event
+	double			send_s;			// seconds spent sending to it (SV_SendClientMessages: its snapshot, datagrams and the
+									// library's events; not the tick, which is all connections'), for kpnp.closed
+	unsigned		file_entry;		// the entry of the level's file list whose file is in the slot's download buffer, or whose failure waits (fail_due)
+	qboolean		file_loaded;	// the buffer holds that file
+	qboolean		fail_due;		// a failure of the entry's transfer did not fit: told again after the next poll
+	qboolean		fed;			// a datagram from it reached the library since its last poll
+} client_kpnp_t;
+
+// what a protocol 32 client's connection carried, for its client.closed event (sv_send.c); the datagrams and their bytes
+// are its netchan's
+typedef struct
+{
+	unsigned		frames_sent;	// frames written (SV_SendClientDatagram)
+	uint64_t		frame_bytes;	// their bytes as written, the datagram of sounds, prints and effects included (before
+									// the channel's header and any reliable data: bytes_sent is the wire's)
+	int				frame_bytes_max;
+	unsigned		rate_suppressed;	// frames not sent for its rate (SV_RateDrop)
+	double			send_s;			// seconds spent sending to it (SV_SendClientMessages)
+} client_p32_t;
+
+#define	SV_VERSION_NEW_FORMATS	122		// the first client_version that loads the new model formats (Kingpin 1.21 sends 121)
+
 /* Quake II 3.19's client_t; Kingpin adds client_version before surpressCount and one int before lastmessage */
 typedef struct client_s
 {
@@ -145,7 +182,7 @@ typedef struct client_s
 
 	int				message_size[RATE_MESSAGES];	// used to rate drop packets
 	int				rate;
-	int				client_version;		// userinfo "ver" (Kingpin addition), at least 100; SV_UserinfoChanged
+	int				client_version;		// userinfo "ver" (Kingpin addition), at least 100; SV_UserinfoChanged; 1.22 sends 122
 
 	int				surpressCount;		// number of messages rate suppressed (SV_RateDrop increments it when over rate;
 										// SV_WriteFrameToClient writes it as a byte and clears it)
@@ -185,6 +222,9 @@ typedef struct client_s
 	int				framediv;			// server frames per frame it is sent: its rate is the server's / framediv (at least 1)
 	int				oldacks;			// changes of its acknowledged frame in a row to one older than the window (SV_AckFrame)
 	byte			events[MAX_EDICTS];	// the greatest event of each entity in the server frames since its last frame (SV_KeepEvents)
+
+	client_kpnp_t		kpnp;				// a KPNP client's connection; its netchan is never sent
+	client_p32_t		p32;				// what a protocol 32 client's connection carried
 } client_t;
 
 // a client can leave the server in one of four ways:
@@ -296,6 +336,7 @@ int SV_Rand (void);
 void SV_StepClientRand (void);
 void SV_ClosedLevelText (char *text, int size);	// why a level that is not open refuses protocol 32 clients, no line feed
 void SV_SetLevelOpen (qboolean open);	// whether the level that starts is open to protocol 32 clients (SV_SpawnServer)
+qboolean SV_LevelOpen (void);			// whether the level that runs is open to protocol 32 clients (SV_SetLevelOpen)
 
 // sv_gamespy.c: GameSpy reporting (public dedicated servers)
 qboolean SV_GameSpyInit (int queryport, char *ip);
@@ -356,6 +397,7 @@ extern	char	sv_outputbuf[SV_OUTPUTBUF_LENGTH];
 void SV_FlushRedirect (int sv_redirected, char *outputbuf);
 
 void SV_DemoCompleted (void);
+void SV_LogClosed (client_t *cl, const char *via);	// a protocol 32 client's client.closed event (via: drop, shutdown)
 
 // sv_demo.c
 void SV_DemoInit (void);
@@ -379,6 +421,10 @@ void SV_Multicast (vec3_t origin, multicast_t to);
 void SV_StartSound (vec3_t origin, edict_t *entity, int channel,
 					int soundindex, float volume,
 					float attenuation, float timeofs);
+// the one way a message for one client is added to what it is sent: protocol 32's reliable message or datagram, or the
+// KPNP connection; sound is the sound a svc_sound unit starts, or NULL
+void SV_ClientUnit (client_t *cl, const sizebuf_t *unit, qboolean reliable, const msgk_sound_t *sound);
+void SV_SendConfigstring (int index, const char *val);	// a configstring set during the game, to every client
 void SV_ClientPrintf (client_t *cl, int level, char *fmt, ...) KP_PRINTF (3, 4);
 void SV_BroadcastPrintf (int level, char *fmt, ...) KP_PRINTF (2, 3);
 void SV_BroadcastCommand (char *fmt, ...) KP_PRINTF (1, 2);
@@ -388,12 +434,66 @@ void SV_BroadcastCommand (char *fmt, ...) KP_PRINTF (1, 2);
 //
 void SV_Nextserver (void);
 void SV_ExecuteClientMessage (client_t *cl);
+void SV_ClientThink (client_t *cl, usercmd_t *cmd);	// runs one of the client's commands, within its time budget
+void SV_ClientEdict (client_t *cl);			// a client of the game level gets its player entity
+void SV_ClientBegin (client_t *cl);			// the client is spawned: the game's ClientBegin
+void SV_SetUserinfo (client_t *cl, const char *s, size_t len);	// the client's userinfo: s, at most len bytes of it
 void SV_PushSpawn (client_t *cl);
 int  SV_ResendWait (const client_t *cl);		// milliseconds without a datagram after which an unacknowledged reliable datagram is sent again
 void SV_SetUpdateRate (client_t *cl, int want);	// the highest rate the server offers up to want (10 below SV_FAST_RATE)
 
 // sv_deflate.c
 int SV_Deflate (const byte *in, int inlen, byte *out, int outmax);
+
+// sv_files.c: what the server offers for download, by both protocols, and a level's file list for KPNP clients
+typedef struct
+{
+	char		path[MAX_QPATH];
+	int			length;
+	fs_hash_t	hash;
+	qboolean	needed;		// the level cannot be played without it: the map
+	qboolean	in_band;	// the server sends it (SV_FileListed)
+} sv_file_t;
+
+qboolean SV_FileSendable (const char *name);	// a file the server sends when asked: a type the game downloads, the allow_download settings, not a map in a pak, not a module's asset
+qboolean SV_FileForVersion (const char *name, int version);	// a file a client of that version (userinfo ver, client_version) can use: a new model format or a file beside one (.glb, .md3, .frames, .eject) only for SV_VERSION_NEW_FORMATS or later; Kingpin 1.21 stores such a file and cannot load it
+qboolean SV_FileListed (const char *name);		// a sendable file the server lists: one of its own loose files
+// the level's file list from its configuration strings and the game's download list (dl, ndl names), at most max entries
+// whose bodies in the list take at most body_max bytes; *left_out counts the names left out. Returns the entries made.
+int SV_FilesBuild (const char (*cs)[MAX_QPATH], const char (*dl)[MAX_QPATH], int ndl, sv_file_t *out, int max,
+	size_t body_max, int *left_out);
+const sv_file_t *SV_FileOf (unsigned entry);	// an entry of the list SV_FilesBuild made last, or NULL
+
+// sv_kpnp.c: KPNP, the Kingpin Network Protocol (KP-RFC 0003), with sv_kpnp 1; sv_kpnp_null.c in a build without libkpnp
+void SV_KpnpInit (void);
+void SV_KpnpStart (void);						// a new game: the server object, with sv_kpnp 1 on a multiplayer server
+void SV_KpnpShutdown (qboolean reconnect);		// closes every KPNP connection and frees the server object
+// a game level has spawned: declares it (the game folder, empty for the base game; the map; its title; the length of a
+// server frame), and sends it to the connected KPNP clients
+void SV_KpnpLevel (const char *game, const char *map, const char *title, int frame_msec);
+void SV_KpnpInfo (char *info);					// adds the key "kpnp" to the server information
+// the connect request in net_message, for slot cl, which held old before the request: the text after "client_connect"
+// ("" for protocol 32), or NULL when the request is answered already (refused, a full server)
+const char *SV_KpnpConnect (client_t *cl, const client_kpnp_t *old);
+// a connect request on a level that is not open, before the slot search (SV_RefuseOnClosedLevel): SV_DOOR_P32 when KPNP
+// is off, has no level or could not answer (the engine refuses it as protocol 32); SV_DOOR_KPNP when the request
+// carries an argument beginning kpnp= (SV_KpnpConnect answers it); SV_DOOR_ANSWERED when libkpnp refused it and its
+// answer, if any, is sent. text: the refusal's sentence (SV_ClosedLevelText)
+typedef enum { SV_DOOR_P32, SV_DOOR_KPNP, SV_DOOR_ANSWERED } sv_door_t;
+sv_door_t SV_KpnpClosedDoor (const char *text);
+qboolean SV_KpnpOn (void);					// the server has a KPNP object: KPNP clients can join
+int SV_KpnpPing (const client_t *cl);			// a KPNP client's ping: its connection's round trip in milliseconds, 0 for none yet
+void SV_KpnpCancel (client_t *cl);				// the game refused a client SV_KpnpConnect accepted
+qboolean SV_KpnpDatagram (void);				// net_message: true when it was KPNP's
+void SV_KpnpFrame (void);						// polls the connections, sends what is due
+qboolean SV_KpnpDrop (client_t *cl);			// SV_DropClient: closes a KPNP client's connection; false for protocol 32
+void SV_KpnpKicked (client_t *cl);				// before a kick's drop: closes as "removed by the server", with the kick's text
+int SV_KpnpSleep (int msec);					// at most msec, less when a connection has something due sooner
+void SV_KpnpTick (void);						// before the frame's messages are sent: the world as KPNP clients see it
+void SV_KpnpSend (client_t *cl);				// a KPNP client's messages of the frame
+// a unit for a KPNP client (SV_ClientUnit): never drops the client, which a game call may be sending to
+void SV_KpnpUnit (client_t *cl, const sizebuf_t *unit, qboolean reliable, const msgk_sound_t *sound);
+void SV_KpnpConfigstring (int index);			// configstring index changed during the game
 
 //
 // sv_ccmds.c
@@ -408,6 +508,7 @@ void SV_KickBan_f (void);	// "kickban"
 void SV_WriteFrameToClient (client_t *client, sizebuf_t *msg);
 void SV_RecordDemoMessage (void);
 void SV_BuildClientFrame (client_t *client);
+int SV_BuildClientView (client_t *client, client_frame_t *frame, int limit, int *numbers);
 void SV_SizeFrameBuffers (void);		// sizes the frames' area bits and the merged visibility row from the loaded map
 void SV_FreeFrameBuffers (void);		// frees them (SV_Shutdown)
 void SV_KeepEvents (void);		// each server frame, before the events are cleared: a client not due keeps them
