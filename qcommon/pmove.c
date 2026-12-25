@@ -67,7 +67,7 @@ float	pm_hovercar_accel = 3;				/* hovercar acceleration */
 vec3_t	pm_vehicle_mins = {-4, -4, 0};		/* hull mins of the vehicle ground probes */
 vec3_t	pm_vehicle_maxs = {4, 4, 4};		/* hull maxs of the vehicle ground probes */
 
-vec3_t	pm_vehicle_vec;					/* vehicle pitch (0) and roll (2) from the ground probes, read by cl_predcore.c */
+vec3_t	pm_vehicle_vec;					/* vehicle pitch (0) and roll (2) from the ground probes, copied by PM_Step */
 
 /*
 
@@ -1710,3 +1710,18 @@ void Pmove (pmove_t *pmove)
 	PM_SnapPosition ();
 }
 
+/*
+================
+PM_Step
+
+Pmove with its two globals as arguments: pm_snap_nearest is set from step for the call and is false after it, and
+pm_vehicle_vec is copied to step
+================
+*/
+void PM_Step (pmove_t *pmove, pmstep_t *step)
+{
+	pm_snap_nearest = step->snap_nearest;
+	Pmove (pmove);
+	pm_snap_nearest = false;
+	VectorCopy (pm_vehicle_vec, step->vehicle_vec);
+}

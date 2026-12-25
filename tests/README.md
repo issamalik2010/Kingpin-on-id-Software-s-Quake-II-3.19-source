@@ -789,14 +789,16 @@ expect 1 spawned at 1500
   protocol does not allow), `signon` (its input file's `say signon` sends protocol 32's twelve sign-on and download
   commands, two forms of `begin` with a byte 0xFF and a chat line with one, which no input file can hold), `late=MS` (it
   sends nothing until MS milliseconds after the server's answer, so it is accepted but has not said hello; the library
-  ends such a connection after five seconds) and `word=TEXT` (its connect request carries TEXT as its connect word,
-  which libkpnp's client would not write).
+  ends such a connection after five seconds), `word=TEXT` (its connect request carries TEXT as its connect word,
+  which libkpnp's client would not write) and `movecode` (it offers the extensions the engine's client offers with
+  movement modules on, `Netkpnp_Extensions`).
   With `kpnp`, a level's file list (KP-RFC 0003 section 12): `files` (each manifest entry and its answer are lines of the
   log), `fetch=TEXT` and `skip=TEXT` (an entry whose path holds TEXT, `*` for every one, is fetched or skipped; any
   other is held; fetched content is kept in memory for the process, so a later connection resumes or holds it),
   `stop=N` (it closes once N bytes of a fetch are held), `alter=TEXT` (it appends a byte to the server's file of the
   first entry that matches, as the server's disk changing under the list) and `damage` (it flips a held byte before a
-  resume's bytes are given back).
+  resume's bytes are given back). With `files`, the entry whose hash is the level's movement identity (the movement
+  module's SHA-256) also gets a line `file marked` with its whole hash.
 - `op TIME COMMAND`: a line the operator types on the server's console at that time, in the order of their times.
 - `sv FRAME VERB ...`: what the stub game does at that server frame of the map, as in the client scenes (see "The client
   scenes"); with four clients the map's door is entity 5 and a scenario's entities start at 6. The stub game counts
@@ -883,14 +885,15 @@ request and hands the answer to the library: accepted as a KPNP client, its data
 then on (`kin` and `kout` lines of the log). It binds the engine's four classes, enters each level it is sent, and once
 in the game sends its input file's moves as commands and its console and userinfo lines; it leaves with its CLOSE. It
 reads every snapshot, event and unit of game bytes, and each thing its library tells it is a `kpnp` line of the log:
-`accepted`, `connected`, `level` (with the level's `open` bit), `class`, `table`, `tableset`, `ready`, `entered` (a
-level it entered), `stale ready` (a READY of a level a later LEVEL replaced before it was entered), `vis bytes` (the
-length of a snapshot's area bits, when it is not the last one's), `signon sent`, `snap` (the tick, the newest command the
-server applied, the entities and the player's origin), `stats`, `seen` and `gone` (an entity entering or leaving its
-snapshots), `event sound`, `legacy` (a unit of protocol 32 messages), `diag`, `kpnp_stats` (its connection's counters
-and diagnostics, at the end), `closed` with the reason, and `fault` (something the server sent that it should not
-have). A `gamemap` sends it the new level on its connection; a server closing with "connect again" (a `map`, or a
-change of game folder) sends it back to the challenge. The host and
+`accepted`, `connected`, `ext` (an extension active on the connection), `level` (with the level's `open` bit),
+`movement` (the level's movement and its identity in hex, when it is not `kp.pmove`), `class`, `table`, `tableset`,
+`ready`, `entered` (a level it entered), `stale ready` (a READY of a level a later LEVEL replaced before it was
+entered), `vis bytes` (the length of a snapshot's area bits, when it is not the last one's), `signon sent`, `snap` (the
+tick, the newest command the server applied, the entities and the player's origin), `stats`, `seen` and `gone` (an
+entity entering or leaving its snapshots), `event sound`, `legacy` (a unit of protocol 32 messages), `diag`,
+`kpnp_stats` (its connection's counters and diagnostics, at the end), `closed` with the reason, and `fault` (something
+the server sent that it should not have). A `gamemap` sends it the new level on its connection; a server closing with
+"connect again" (a `map`, or a change of game folder) sends it back to the challenge. The host and
 `kpsvclient` are built with libkpnp when the build names one (`KP_KPNP_DIR`, see the README); without it
 `server/svkpnp_null.c` refuses the option and the `kpnp_*` scenarios are not registered with CTest.
 
@@ -983,6 +986,7 @@ The scenarios are functions in `server/svscenes.py`; each writes a scenario file
 | `kpnp_files_level_change` | a `gamemap` during a fetch: the fetch ends with the level, the client is sent the next level's list and enters that level |
 | `kpnp_files_ready_window` | while the client holds its READY for a fetch, a table entry and a sound on a reliable channel reach it (the entry first); a print to everyone is not sent before it enters |
 | `p32_download_models` | the server's side of protocol 32's model downloads: `download` of a `.glb`, `.md3`, `.frames` and `.eject` file is answered; with `allow_download_models 0` it is refused; a second client that says it is Kingpin 1.21 (`ver 121`) is sent none of them |
+| `kpnp_movecode` | the server runs the test movement module (`sv_movement`, see "The movement module tests") and says so, and that a KPNP client joins only with movement modules on; a KPNP client that offers the movement modules' extension has it active, is sent the level (not open to protocol 32) with `kp.movecode` and the module's SHA-256 and one entry whose hash is that identity, under the path the hash names, in-band and not needed, fetches it and enters; one that does not offer it is closed at its HELLO with reason 3 and the sentence that says what to use; a protocol 32 client is refused with the same sentence and is sent nothing of the module |
 
 ### The twin runs
 
@@ -1907,6 +1911,39 @@ To add a unit test:
 
 The program is built as the engine is (its compiler flags, `-Werror` where CI sets it), so a warning in a test fails the
 build.
+
+## The movement module tests
+
+A movement module (`qcommon/kpmovecode.h`) is one WebAssembly file that the engine runs in place of `Pmove`. The tests run
+one reference module, the engine's own `qcommon/pmove.c` compiled to WebAssembly (`tests/movecode/`, see its `README.md`),
+committed as the C header `tests/movecode/move_wasm.h` so that every compiler runs the same bytes.
+
+| Test | What |
+|---|---|
+| `unit.movecode_tape` (`unit/test_movecode_tape.c`) | the determinism test: the reference module runs a tape of 33 edge records (every field at its limits, each movement type, the flags) and 20,000 records from a seeded integer generator, in a world that is a pure function of the bits of each call's arguments (no floating point arithmetic: every float it returns is built from bits and is finite; the number and order of calls are hashed too). The checked outputs of every step and its result go into one SHA-256, which must be the blessed digest on every compiler and platform. It also checks that a second run on the same instance (the memory is restored before each call) and a run on a second instance give the same digest, that a refused step leaves `pm` and `step` as they were, and that the world is pure |
+| `unit.movecode_module` (`movecode/build.py --check`) | the committed module is up to date: fails when its sources, the interface header, the stand-in headers or the build's switches changed since `move_wasm.h` was made (the header records their SHA-256), and where the clang and wasm-ld that made it are installed, rebuilds it and compares; skipped (77) where they are not |
+| `host.movecode_local` (`host/movelocal.py`) | a listen server with no KPNP: the client scene `player_walk` is played with `sv_movement` empty (the scene's hash file holds, and no `move.module` event is logged), with the reference module (the server loads it: one `move.module` event with the module's SHA-256 in the structured log, `home/.kingpin/last-run.log`, and its console line; the local client's prediction misses in no tick the control's does not; the stub game's player's origins are the control's), with a variant of it whose `pm_accelerate` is 5 (loaded; the origins differ from the control's, so the server ran the module; no prediction miss the control does not have, so the client predicted with the same module) and with the module's first byte changed (the refusal is logged with its reason and printed, and the walk is the control's). Linux only, as the client scenes (on Windows `kphost` plays the server scenarios only) |
+
+To bless the tape's digest (after a change of the module, of `qcommon/pmove.c` or of the tape), build and run the test on
+`win32-release`, `linux-gcc` and `linux-clang`: `tape_digest` fails and prints the digest; the three must print one
+digest, which goes into `BLESSED_DIGEST` in `test_movecode_tape.c`, and `win64` is checked with them before a release
+(`kp-checks -Release`). A digest that differs between compilers is a defect in the runtime or the bridge, not a reason to
+bless two.
+
+To rebuild the module: `python tests/movecode/build.py` (clang with the wasm32 target and wasm-ld 23.1.7 made the header
+that is committed). `unit.movecode_module` runs `build.py --check`.
+
+### A movement module over KPNP
+
+The server offers its module to KPNP clients that offer the movement modules' extension (`NETKPNP_EXT_MOVECODE` in
+`qcommon/net_kpnp.h`); such a client stores it in its game folder under a path made from its SHA-256 and predicts with
+it. The tests are registered only in a build with libkpnp.
+
+| Test | What |
+|---|---|
+| `server.scenario.kpnp_movecode` | the server scenario of that name (see "The server scenarios"): what the server sends a scripted client that offers the extension, and how it refuses one that does not and a protocol 32 client; on Windows x86 too, as every scenario ("On Windows x86") |
+| `host.kpnp_movecode` (`host/kpnpmove.py`) | the engine program as a dedicated server with the stub game library on the generated content, its module the reference module with `pm_accelerate` 5 (so that a client that predicts with `Pmove` misses), and as clients with the null renderer, on `127.0.0.1` (port 27956, its own, shared with the demo test below by a resource lock): a KPNP client offers the extension, fetches the module into `kpmove/<hex>.wasm` in the game folder it writes to, selects it (its `move.module` event) and flies back and forth (the stub game's players are spectators) with no prediction miss, then is moved 16 units at once by the stub game's `nudge` command and shows a miss (so its misses are counted); a second connection holds the file and fetches nothing; with `cl_movecode 0` the client offers nothing, stores nothing and is closed by the server at its HELLO (reason 3) with the sentence that says what to use; the module's bytes in the client's installed game folder are not held (it fetches them into the folder it writes to); a file of other bytes, and one a byte longer than a module may be, under the store path are neither fetched over nor run, and the client closes (reason 5) naming the module; a protocol 32 client is refused with the same sentence. None of the refused clients enters. Linux only, as `host.kpnp_download`'s generated run; skipped (77) where the engine has no KPNP |
+| `host.kpnp_movecode_demo` (`host/kpnpmove.py --demo`) | the same server; a KPNP client with the module records its walk (`demos/kpnpmove.kpnp`), and another client, in folders that do not hold the module, plays the recording to its end: a demo's play never refuses for its movement, closes nothing and fetches nothing. **Skipped (77) with libkpnp 0.1.0**: its demo player ends play of a recording whose server activated an extension the library does not implement (kp-network-protocol issue #1). The skip is taken only for that end (the demo player's "extension" cause and its line) after a recording that passed its checks; any other result fails. The skip goes when the engine's libkpnp carries the fix |
 
 ## Python checks
 

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define KPLOG_AREA	LA_SERVER		// this file's prints are in this log area (qcommon.h, kplog.h)
 #include "server.h"
 #include "../game/kp_object_bounds.h"
+#include "../qcommon/movelevel.h"
 
 game_export_t	*ge;
 
@@ -582,6 +583,7 @@ it is changing to a different game directory.
 */
 void SV_ShutdownGameProgs (void)
 {
+	Movelevel_ServerStop ();
 	if (!ge)
 		return;
 	SV_GameExtensionsShutdown ();
@@ -639,7 +641,7 @@ void SV_InitGameProgs (qboolean nogame)
 	import.setmodel = PF_setmodel;
 	import.inPVS = PF_inPVS;
 	import.inPHS = PF_inPHS;
-	import.Pmove = Pmove;
+	import.Pmove = Movelevel_ServerStart (sv_movement->string);
 
 	import.modelindex = SV_ModelIndex;
 	import.soundindex = SV_SoundIndex;

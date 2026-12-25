@@ -15,11 +15,17 @@ for kphost --server (tests/README.md, "The server scenarios"). The engine's dedi
 which plays the scenario's sv lines; the scripted clients play their input files. Each scenario sends well-formed
 messages only, on the generated content."""
 
+import hashlib
+import sys
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import svfiles
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "movecode"))
+import modfile
 
 MAP = "gen_rooms"
 MAXCLIENTS = 4
@@ -2648,4 +2654,64 @@ def p32_download_models() -> Scenario:
         s.expect_no_got(2, svfiles.marker("p32", ext))
     s.expect(1, "spawned", 7500)
     s.expect(2, "spawned", 7500)
+    return s
+
+
+# ---- a movement module over KPNP (the extension of qcommon/net_kpnp.h's NETKPNP_EXT_MOVECODE) ----
+
+MOVE_PATH = "movecode/move.wasm"  # the server's module (sv_movement), a file of the play's home folder
+# what a client that cannot run the game's movement module is refused with, and the operator's console line
+MODULE_REFUSED = (
+    "This level needs movement-module support: use a Community Kingpin client over KPNP with cl_movecode 1."
+)
+MODULE_CONSOLE = (
+    "The game runs a movement module: a KPNP client can join only with movement modules on (cl_movecode 1)."
+)
+
+
+@scenario
+def kpnp_movecode() -> Scenario:
+    """The server runs the test movement module (sv_movement): its console and its log say it loaded it, with its
+    SHA-256, and that a KPNP client joins only with movement modules on. A KPNP client that offers the movement
+    modules' extension has it active on its connection, is sent the level (not open to protocol 32 clients) with the
+    movement kp.movecode and the module's SHA-256, and one entry of the level's file list whose hash is that identity:
+    under the path the hash names, the module's length and hash, in-band and not needed. It fetches the module (the
+    library checks the bytes against the hash) and enters. A KPNP client that does not offer the extension is closed
+    at its HELLO with reason 3 and the sentence that says what to use, is sent no level and has no slot after. A
+    protocol 32 client is refused after its challenge with the same sentence and KPNP's ending, and is sent nothing of
+    the module."""
+    s = new(kpnp_movecode, 7000)
+    module = modfile.module_bytes()
+    sha = hashlib.sha256(module).hexdigest()
+    store = modfile.store_path(module)
+    s.set("sv_kpnp", "1")
+    s.set("sv_movement", MOVE_PATH)
+    s.content = {MOVE_PATH: module}
+    s.client(500, 5500, options=("kpnp", "movecode", "files", "fetch=kpmove/")).move(MOVE_MSEC)
+    s.client(700, 5500, options=("kpnp", "files")).move(MOVE_MSEC)
+    s.client(900).move(MOVE_MSEC)
+    s.expect_con(f"Movement module {MOVE_PATH} loaded ({len(module)} bytes, SHA-256 {sha})")
+    s.expect_con(MODULE_CONSOLE)
+    s.expect_log_count(1, "move.module", "side=server", f"sha256={sha}", "result=loaded")
+    movement = f"movement name=kp.movecode id={sha}"
+    s.expect_kpnp_order(1, "connected", f"ext name={modfile.extension()}", "level serial=1", movement)
+    s.expect_kpnp(1, f"level serial=1 map={MAP} open=0")
+    s.expect_kpnp_count(1, "ext name=", 1)
+    s.expect_kpnp_count(1, "file marked ", 1)
+    s.expect_kpnp(1, f"file marked path={store} size={len(module)} hash={sha} needed=0 in_band=1 ")
+    s.expect_kpnp_order(
+        1, f"file answer path={store} serial=1 entry=", f"{DONE}{store} bytes={len(module)} ", "entered serial=1"
+    )
+    files_left(s, 1)
+    s.expect_gaps(1)
+    s.expect(1, "spawned", 5000)
+    s.expect_kpnp(2, f"closed reason=3 cause=1 by_peer=1 text={MODULE_REFUSED} (extension {modfile.extension()})")
+    s.expect_no_kpnp(2, "level serial=")
+    s.expect_no_kpnp(2, "entered serial=")
+    s.expect(2, "free", 3000)
+    s.expect_sent(3, "print\\x0a" + MODULE_REFUSED[:40])
+    s.expect_sent_ends(3, KPNP_END)
+    s.expect(3, "free", 3000)
+    for text in ("kpmove/", MOVE_PATH, "kp.movecode"):
+        s.expect_no_got(3, text)
     return s

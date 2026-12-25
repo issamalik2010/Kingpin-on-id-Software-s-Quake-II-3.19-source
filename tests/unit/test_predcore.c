@@ -12,8 +12,8 @@ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 
 See the GNU General Public License for more details.
 */
-// unit tests of the client's movement prediction (client/cl_predcore.c) with the engine's own Pmove (qcommon/pmove.c) on small
-// fake worlds: a floor at z = 0, and a floor with one step in it
+// unit tests of the client's movement prediction (client/cl_predcore.c) with the engine's own movement (PM_Step,
+// qcommon/pmove.c) on small fake worlds: a floor at z = 0, and a floor with one step in it
 #include "acutest.h"
 #include "fakes.h"
 #include "../../client/cl_predcore.h"
@@ -121,7 +121,7 @@ static predin_t in_default (void)
 	in.cmds = ring;
 	in.realtime = 1000;
 	in.frametime = 0.01f;
-	in.predict = true;
+	in.move = PM_Step;
 	in.trace = floor_trace;
 	in.pointcontents = no_contents;
 	return in;
@@ -181,7 +181,7 @@ static int same_in (const predin_t *a, const predin_t *b)
 		&& a->ack == b->ack && a->current == b->current && a->snap_nearest == b->snap_nearest && a->cmds == b->cmds
 		&& !memcmp (&a->pending, &b->pending, sizeof(a->pending))
 		&& a->pending_msec == b->pending_msec && same_vec (a->viewangles, b->viewangles) && a->realtime == b->realtime
-		&& a->frametime == b->frametime && a->move_frac == b->move_frac && a->async == b->async && a->predict == b->predict
+		&& a->frametime == b->frametime && a->move_frac == b->move_frac && a->async == b->async && a->move == b->move
 		&& a->trace == b->trace && a->pointcontents == b->pointcontents;
 }
 
@@ -309,7 +309,7 @@ static void test_prediction_off (void)
 		if (k)
 			in.base.pm_flags = PMF_NO_PREDICTION;
 		else
-			in.predict = false;
+			in.move = NULL;
 		p = pred_default ();
 		p.origin[0] = 99;
 		before = p;
@@ -605,6 +605,7 @@ static void test_move_frac (void)
 	}
 }
 
+// the server's rounding reaches the movement through PM_Step, which leaves Pmove's global false after the step
 static void test_snap_nearest (void)
 {
 	predin_t		in = in_default ();
@@ -627,6 +628,7 @@ static void test_snap_nearest (void)
 	TEST_CHECK (differ);
 }
 
+// the vehicle angles come from the step: PM_Step copies Pmove's global, and only the two vehicles keep them
 static void test_vehicle_vec (void)
 {
 	static const int types[] = { PM_HOVERCAR_GROUND, PM_BIKE, PM_NORMAL, PM_HOVERCAR };
@@ -647,6 +649,67 @@ static void test_vehicle_vec (void)
 		else
 			TEST_CHECK (p.vehicle_vec[0] == 77 && p.vehicle_vec[2] == 0);
 		TEST_MSG ("type %d: %g %g", types[i], p.vehicle_vec[0], p.vehicle_vec[2]);
+	}
+}
+
+// ---- a step function of the test's own ----
+
+#define REC_MAX		8
+
+static struct
+{
+	int			count;
+	usercmd_t	cmd[REC_MAX];
+	qboolean	snap[REC_MAX];
+} rec;
+
+// records each step's command and rounding, moves the player 8 units along x and gives vehicle angles of its own
+static void Record_Step (pmove_t *pm, pmstep_t *step)
+{
+	if (rec.count < REC_MAX)
+	{
+		rec.cmd[rec.count] = pm->cmd;
+		rec.snap[rec.count] = step->snap_nearest;
+	}
+	rec.count++;
+	pm->s.origin[0] += 64;
+	VectorSet (step->vehicle_vec, 3, 0, -4);
+}
+
+// the core runs each command the server has not acknowledged once, in order, then the pending one, through the step
+// function it is given and with the server's rounding; the vehicle angles are that function's
+static void test_step_function (void)
+{
+	predin_t		in = in_default ();
+	prediction_t	p = pred_default ();
+	int				i, k;
+
+	for (k = 0; k < 2; k++)
+	{
+		in = in_default ();
+		p = pred_default ();
+		memset (&rec, 0, sizeof(rec));
+		in.move = Record_Step;
+		in.snap_nearest = k;
+		in.base.pm_type = k ? PM_BIKE : PM_NORMAL;	// a vehicle's pending command is not run
+		commands (&in, 3, 0, 0);
+		for (i = 1; i <= 3; i++)
+		{
+			ring[(in.ack + i) & (CMD_BACKUP - 1)].forwardmove = (short)(100 + i);
+			ring[(in.ack + i) & (CMD_BACKUP - 1)].msec = (byte)(10 + i);
+		}
+		in.pending.forwardmove = 7;
+		in.pending.msec = 5;
+		in.pending_msec = 5;
+		pm_vehicle_vec[0] = 55;
+		TEST_CHECK (CL_Predict (&in, &p));
+		TEST_CHECK (rec.count == (k ? 3 : 4));
+		for (i = 0; i < 3; i++)
+			TEST_CHECK (rec.cmd[i].forwardmove == 101 + i && rec.cmd[i].msec == 11 + i && rec.snap[i] == k);
+		TEST_CHECK (k || (rec.cmd[3].forwardmove == 7 && rec.snap[3] == 0));
+		TEST_CHECK (p.origins[(in.ack + 3) & (CMD_BACKUP - 1)][0] == 3 * 64);
+		TEST_CHECK (k ? (p.vehicle_vec[0] == 3 && p.vehicle_vec[2] == -4) : p.vehicle_vec[0] == 0);
+		TEST_MSG ("case %d: %d steps, vehicle %g", k, rec.count, p.vehicle_vec[0]);
 	}
 }
 
@@ -781,6 +844,7 @@ TEST_LIST = {
 	{ "move_frac", test_move_frac },
 	{ "snap_nearest", test_snap_nearest },
 	{ "vehicle_vec", test_vehicle_vec },
+	{ "step_function", test_step_function },
 	{ "check_exact", test_check_exact },
 	{ "check_miss", test_check_miss },
 	{ "check_teleport", test_check_teleport },

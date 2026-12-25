@@ -54,13 +54,29 @@ kp_unit_test(svext ../../server/sv_ext.c)
 kp_unit_test(lagcore ../../server/sv_lagcore.c)
 kp_unit_test(kppose ../../client/kppose.c)
 
+# the movement modules: the check, the bridge and the runtime seam with the runtime (fakes_fs.c: zone memory and files);
+# the determinism test (movecode_tape) runs a test module; movelevel picks the movement each side runs
+set(_movecode ../../qcommon/movecode.c ../../qcommon/movecode_check.c ../../qcommon/movecode_wamr.c
+	../../qcommon/sha256.c fakes_fs.c)
+kp_wamr_include(../../qcommon/movecode_wamr.c)
+kp_unit_test(movecode ${_movecode})
+kp_unit_test(movecode_tape ${_movecode})
+kp_unit_test(movelevel ../../qcommon/movelevel.c ${_movecode} ../../qcommon/pmove.c)
+foreach(_t movecode movecode_tape movelevel)
+	target_link_libraries(test_${_t} PRIVATE kp_wamr)
+endforeach()
+# the test module's header is made from its sources: stale when they changed, rebuilt and compared where its clang is
+add_test(NAME unit.movecode_module COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/movecode/build.py" --check)
+set_tests_properties(unit.movecode_module PROPERTIES LABELS unit SKIP_RETURN_CODE 77)
+
 # the entity pose data's pure renderer files (rposecore: the checks and the posing; rposejoin: where the pieces join)
 kp_unit_test(rposecore ../../ref_gl/gl_rposecore.c)
 kp_unit_test(rposejoin ../../ref_gl/gl_rposejoin.c)
-# a level's files: their names, the offer rule, the client's answers and the cache of file hashes
+# a level's files: their names, the offer rule, the client's answers (with the path a movement module is stored under)
+# and the cache of file hashes
 kp_unit_test(dlnames ../../qcommon/dlnames.c)
 kp_unit_test(svfiles ../../server/sv_files.c ../../qcommon/dlnames.c)
-kp_unit_test(clfiles ../../client/cl_files.c ../../qcommon/dlnames.c)
+kp_unit_test(clfiles ../../client/cl_files.c ../../qcommon/dlnames.c ../../qcommon/movecode_check.c ../../qcommon/sha256.c)
 kp_unit_test(fshash ../../qcommon/fs_hash.c)
 # KPNP's classes and tables, against libkpnp (cmake/kpnp.cmake)
 if(KP_KPNP_DIR)

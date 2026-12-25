@@ -329,6 +329,7 @@ extern	cvar_t		*sv_compress;			// 1: the spawn data of a client that sent "cmp=1
 extern	cvar_t		*sv_snap_nearest;		// 1: positions of clients that sent "snp" are rounded to the nearest eighth
 extern	cvar_t		*sv_uptime;				// 1: the server's uptime in the server browser replies
 extern	cvar_t		*sv_fps;				// the game's frame rate (SV_InitGame)
+extern	cvar_t		*sv_movement;			// the movement module's file, loaded with the game library (SV_InitGameProgs)
 
 extern	client_t	*sv_client;
 extern	edict_t		*sv_player;
@@ -344,7 +345,8 @@ void SV_DropClient (client_t *drop);
 void SV_FreeDownload (client_t *cl);
 int SV_Rand (void);
 void SV_StepClientRand (void);
-void SV_ClosedLevelText (char *text, int size);	// why a level that is not open refuses protocol 32 clients, no line feed
+void SV_ClosedLevelText (char *text, int size);	// why a level that is not open refuses protocol 32 clients (and KPNP clients that do not run its movement module), no line feed
+qboolean SV_MovementModule (void);		// the game runs a movement module (sv_movement): its levels are not open to protocol 32 clients
 void SV_SetLevelOpen (qboolean open);	// whether the level that starts is open to protocol 32 clients (SV_SpawnServer)
 qboolean SV_LevelOpen (void);			// whether the level that runs is open to protocol 32 clients (SV_SetLevelOpen)
 

@@ -96,6 +96,9 @@ add_executable(kphost
 target_compile_definitions(kphost PRIVATE $<TARGET_PROPERTY:kingpin,COMPILE_DEFINITIONS>)
 target_include_directories(kphost PRIVATE $<TARGET_PROPERTY:kingpin,INCLUDE_DIRECTORIES>)
 add_dependencies(kphost kp_buildid)
+# the WebAssembly runtime of the movement modules, as in the engine
+target_link_libraries(kphost PRIVATE kp_wamr)
+kp_wamr_include("${PROJECT_SOURCE_DIR}/qcommon/movecode_wamr.c")
 # the downstream modules' engine files, which the engine's list of calls names (cmake/downstream.cmake)
 kp_downstream_test_host(kphost ENGINE)
 if(WIN32)
@@ -162,6 +165,23 @@ if(KP_KPNP_DIR)
 			--game "${_work}/game" --out "${_work}/out/kpnpdemo")
 	set_tests_properties(host.kpnp_demo PROPERTIES FIXTURES_REQUIRED host_data LABELS "host;generated" TIMEOUT 1200
 		SKIP_RETURN_CODE 77 RESOURCE_LOCK kpnpdl_port)
+	# a server's movement module fetched over KPNP (kpnpmove.py): the engine as a dedicated server with the stub game and
+	# as a client with the null renderer, on the generated content; the client stores the module, predicts with it and
+	# holds it on the next connection, and with cl_movecode 0 fetches nothing and does not predict
+	add_test(NAME host.kpnp_movecode
+		COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/kpnpmove.py" --kingpin $<TARGET_FILE:kingpin>
+			--renderer $<TARGET_FILE:ref_null> --game-library $<TARGET_FILE:kpgame> --game "${_work}/game"
+			--out "${_work}/out/kpnpmove")
+	set_tests_properties(host.kpnp_movecode PROPERTIES FIXTURES_REQUIRED host_data LABELS "host;generated" TIMEOUT 900
+		SKIP_RETURN_CODE 77 RESOURCE_LOCK kpnpmove_port)
+	# a recording of a client with the module, played where the module is not: a demo never refuses for its movement.
+	# Skipped while libkpnp's demo player refuses a recording with the extension (kp-network-protocol issue #1)
+	add_test(NAME host.kpnp_movecode_demo
+		COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/kpnpmove.py" --demo --kingpin $<TARGET_FILE:kingpin>
+			--renderer $<TARGET_FILE:ref_null> --game-library $<TARGET_FILE:kpgame> --game "${_work}/game"
+			--out "${_work}/out/kpnpmove_demo")
+	set_tests_properties(host.kpnp_movecode_demo PROPERTIES FIXTURES_REQUIRED host_data LABELS "host;generated"
+		TIMEOUT 600 SKIP_RETURN_CODE 77 RESOURCE_LOCK kpnpmove_port)
 	# the engine and a built kpnp-peer (libkpnp's tests) talking to each other; skipped unless one is named
 	set(KP_KPNP_PEER "" CACHE FILEPATH "a built kpnp-peer (libkpnp's tests) for the interoperability test")
 	if(KP_KPNP_PEER)
@@ -173,6 +193,13 @@ if(KP_KPNP_DIR)
 			SKIP_RETURN_CODE 77)
 	endif()
 endif()
+# a movement module on a listen server (movelocal.py): the server runs it and a variant of it, the local client predicts
+# with it, a damaged one is refused, and with none the client and the server are as without modules
+add_test(NAME host.movecode_local
+	COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/movelocal.py" --kphost $<TARGET_FILE:kphost>
+		--game "${_work}/game" --out "${_work}/out/movecode_local")
+set_tests_properties(host.movecode_local PROPERTIES FIXTURES_REQUIRED host_data LABELS "host;generated" TIMEOUT 300
+	SKIP_RETURN_CODE 77)
 add_test(NAME host.casepath_threads COMMAND kphost --home "${_work}/casepath" --casepath-test)
 set_tests_properties(host.casepath_threads PROPERTIES LABELS "host;generated" TIMEOUT 120)
 add_test(NAME host.cldiff COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_cldiff.py")
