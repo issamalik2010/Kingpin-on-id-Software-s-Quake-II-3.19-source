@@ -136,11 +136,11 @@ void R_DlightOrigin (const dlight_t *dlight, vec3_t origin)
 =============
 R_TexAxisScale
 
-The reciprocal lengths of a surface's texture axes: a distance along an axis in texture units, times this, is
-the distance in world units (the axes are not unit length on a scaled texture)
+The reciprocal lengths of a surface's lightmap axes (R_LightmapVecs): a distance along an axis in its units, times
+this, is the distance in world units (the axes are not unit length on a scaled texture)
 =============
 */
-void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
+void R_TexAxisScale (float (*vecs)[4], float *scale)
 {
 	vec3_t	axisVec;
 	int		axis;
@@ -148,7 +148,7 @@ void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
 
 	for (axis = 0; axis < 2; axis++)
 	{
-		VectorCopy (texinfo->vecs[axis], axisVec);
+		VectorCopy (vecs[axis], axisVec);
 		length = VectorLength (axisVec);
 		scale[axis] = length > 0 ? 1 / length : 1;
 	}
@@ -160,7 +160,7 @@ void R_TexAxisScale (const mtexinfo_t *texinfo, float *scale)
 =============
 R_TexAxisInt
 
-A position or distance along a texture axis truncated to an int; one beyond the range of an int, or not a
+A position or distance along a texture or lightmap axis truncated to an int; one beyond the range of an int, or not a
 number, gives TEXAXIS_FAR (with its sign), farther than any face's extents or any light's reach
 =============
 */
@@ -179,12 +179,13 @@ R_LightReaches
 
 Whether a light at origin (in the space of the surface) can light the surface: it is on the side the surface
 faces (a translucent surface takes light from both sides), and the point of the surface nearest to it is
-within the light's radius of the lightmap's rectangle, measured on the texture axes in world units
+within the light's radius of the lightmap's rectangle, measured on its axes (R_LightmapVecs) in world units
 =============
 */
 static qboolean R_LightReaches (const dlight_t *dlight, const vec3_t origin, const msurface_t *surf)
 {
 	const mtexinfo_t	*texinfo = surf->texinfo;
+	float				(*vecs)[4] = R_LightmapVecs (surf);
 	float				planeDist, reach, along, scale[2];
 	int					axis;
 	vec3_t				impact;
@@ -199,10 +200,10 @@ static qboolean R_LightReaches (const dlight_t *dlight, const vec3_t origin, con
 
 	for (axis = 0; axis < 3; axis++)
 		impact[axis] = origin[axis] - planeDist * surf->plane->normal[axis];
-	R_TexAxisScale (texinfo, scale);
+	R_TexAxisScale (vecs, scale);
 	for (axis = 0; axis < 2; axis++)
 	{
-		along = DotProduct (impact, texinfo->vecs[axis]) + texinfo->vecs[axis][3] - surf->texturemins[axis];
+		along = DotProduct (impact, vecs[axis]) + vecs[axis][3] - surf->texturemins[axis];
 		if (along * scale[axis] <= -reach || (along - surf->extents[axis]) * scale[axis] >= reach)
 			return false;
 	}
@@ -464,7 +465,7 @@ static int LightPointSurfaces (const mnode_t *node, const vec3_t crossPoint)
 	msurface_t	*surf;
 	int			texS, texT, offsetS, offsetT;
 	int			surfNum, channel;
-	mtexinfo_t	*texinfo;
+	float		(*vecs)[4];
 	byte		*sample;
 	int			styleNum;
 
@@ -474,10 +475,10 @@ static int LightPointSurfaces (const mnode_t *node, const vec3_t crossPoint)
 		if (surf->flags&(SURF_DRAWTURB|SURF_DRAWSKY))
 			continue;	// these carry no lightmap
 
-		texinfo = surf->texinfo;
+		vecs = R_LightmapVecs (surf);
 
-		texS = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[0]) + texinfo->vecs[0][3]);
-		texT = R_TexAxisInt (DotProduct (crossPoint, texinfo->vecs[1]) + texinfo->vecs[1][3]);
+		texS = R_TexAxisInt (DotProduct (crossPoint, vecs[0]) + vecs[0][3]);
+		texT = R_TexAxisInt (DotProduct (crossPoint, vecs[1]) + vecs[1][3]);
 
 		if (texS < surf->texturemins[0] || texT < surf->texturemins[1])
 			continue;
@@ -756,8 +757,8 @@ void R_FreeLightBlock (void)
 	s_lightroom = 0;
 }
 
-// a distance along a texture axis in world units (scale from R_TexAxisScale), truncated; under 16 texture units it is
-// never made longer
+// a distance along a lightmap axis (R_LightmapVecs) in world units (scale from R_TexAxisScale), truncated; under 16
+// units on the axis (one luxel) it is never made longer
 static int DlightAxisDist (float dist, float scale)
 {
 	double	d = fabs (dist);
@@ -781,7 +782,7 @@ void R_AddDynamicLights (msurface_t *surf)
 	int			sampleS, sampleT;
 	int			axis;
 	int			sampleW, sampleH;
-	mtexinfo_t	*texinfo;
+	float		(*vecs)[4];
 	dlight_t	*dlight;
 	float		*block;
 	float		posS, posT;
@@ -797,8 +798,8 @@ void R_AddDynamicLights (msurface_t *surf)
 
 	sampleW = (surf->extents[0]>>4)+1;
 	sampleH = (surf->extents[1]>>4)+1;
-	texinfo = surf->texinfo;
-	R_TexAxisScale (texinfo, axisScale);
+	vecs = R_LightmapVecs (surf);
+	R_TexAxisScale (vecs, axisScale);
 
 	for (lightNum = 0; lightNum < r_newrefdef.num_dlights; lightNum++)
 	{
@@ -818,8 +819,8 @@ void R_AddDynamicLights (msurface_t *surf)
 		for (axis = 0; axis < 3; axis++)
 			impact[axis] = lightOrigin[axis] - surf->plane->normal[axis]*planeDist;
 
-		impactST[0] = DotProduct (impact, texinfo->vecs[0]) + texinfo->vecs[0][3] - surf->texturemins[0];
-		impactST[1] = DotProduct (impact, texinfo->vecs[1]) + texinfo->vecs[1][3] - surf->texturemins[1];
+		impactST[0] = DotProduct (impact, vecs[0]) + vecs[0][3] - surf->texturemins[0];
+		impactST[1] = DotProduct (impact, vecs[1]) + vecs[1][3] - surf->texturemins[1];
 
 		block = s_blocklights;
 		for (sampleT = 0, posT = 0; sampleT < sampleH; sampleT++, posT += 16)
