@@ -22,6 +22,7 @@ See the GNU General Public License for more details.
 #include "../../qcommon/movelevel.h"
 #include "../../qcommon/movecode.h"
 #include "../../qcommon/kpmovecode.h"
+#include "movedecl.h"
 
 // ---- the modules: the same types, imports, functions and memory (one page), then their exports and code ----
 
@@ -204,6 +205,24 @@ static int Same_Step (pmove_t *a, pmove_t *b)
 		&& a->numtouch == b->numtouch && a->groundentity == b->groundentity;
 }
 
+// move is the client's step for the engine's movement: PM_Step's result, the record untouched
+static qboolean Is_Native (pmstepfn_t move)
+{
+	pmove_t		a = Player (), b = Player ();
+	pmstep_t	sa, sb;
+	pmstate_t	state, before;
+
+	if (!move)
+		return false;
+	memset (&sa, 0, sizeof(sa));
+	sb = sa;
+	memset (&state, 0x55, sizeof(state));
+	before = state;
+	move (&a, &sa, &state);
+	PM_Step (&b, &sb);
+	return Same_Step (&a, &b) && !memcmp (&state, &before, sizeof(state));
+}
+
 // the server stopped, the client back on PM_Step, no file and the log empty and on
 static void Reset (void)
 {
@@ -319,19 +338,19 @@ static void test_local_client (void)
 	Movelevel_ClientLocal (true);
 	FakeFS_Add ("move/m.wasm", m.data, m.length, false);
 	Movelevel_ServerStart ("move/m.wasm");
-	TEST_ASSERT (Movelevel_Client (true) != PM_Step && Movelevel_Client (true) != NULL);
+	TEST_ASSERT (Movelevel_Client (true) != NULL && !Is_Native (Movelevel_Client (true)));
 	TEST_CHECK (Movelevel_Client (false) == NULL);
 	pm = Player ();
 	memset (&step, 0, sizeof(step));
-	Movelevel_Client (true) (&pm, &step);
+	Movelevel_Client (true) (&pm, &step, NULL);
 	TEST_CHECK (pm.viewheight == MODULE_VIEWHEIGHT);
 
 	Movelevel_ClientLocal (false);
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	TEST_CHECK (Movelevel_Client (false) == NULL);
 	Movelevel_ClientLocal (true);
 	Movelevel_ServerStop ();
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	Reset ();
 }
 
@@ -379,7 +398,7 @@ static void test_failed_step (void)
 		before = client = server;
 		Movelevel_Server (&server);
 		step.vehicle_vec[0] = 5;
-		Movelevel_Client (true) (&client, &step);
+		Movelevel_Client (true) (&client, &step, NULL);
 		TEST_CASE_ ("row %d", i);
 		TEST_CHECK (Same_State (&server.s, &before.s) && server.cmd.msec == before.cmd.msec
 			&& server.cmd.upmove == before.cmd.upmove && server.cmd.forwardmove == before.cmd.forwardmove);
@@ -417,7 +436,7 @@ static void test_wide_step (void)
 	sa.wide = &wa;
 	sb = sa;
 	sb.wide = &wb;
-	Movelevel_ServerStep (&a, &sa);
+	Movelevel_ServerStep (&a, &sa, NULL);
 	PM_Step (&b, &sb);
 	TEST_CHECK (Same_Step (&a, &b) && !memcmp (&wa, &wb, sizeof(wa)) && wa.origin[0] != before.origin[0]);
 
@@ -425,13 +444,13 @@ static void test_wide_step (void)
 	TEST_ASSERT (Movelevel_ServerStart ("move/c.wasm") == Movelevel_Server);
 	a = Player ();
 	wa = before;
-	Movelevel_ServerStep (&a, &sa);
+	Movelevel_ServerStep (&a, &sa, NULL);
 	TEST_CHECK (a.viewheight == MODULE_VIEWHEIGHT && !memcmp (&wa, &before, sizeof(wa)) && a.s.origin[0] == 80);
 
 	FakeFS_Add ("move/t.wasm", trap.data, trap.length, false);
 	TEST_ASSERT (Movelevel_ServerStart ("move/t.wasm") == Movelevel_Server);
 	a = Player ();
-	Movelevel_ServerStep (&a, &sa);
+	Movelevel_ServerStep (&a, &sa, NULL);
 	TEST_CHECK (a.viewheight == 36 && a.maxs[2] == 48 && !memcmp (&wa, &before, sizeof(wa)) && a.s.origin[0] == 80);
 	TEST_CHECK (strstr (fake_log, "a step failed on the server (1 so far)") != NULL);
 	Reset ();
@@ -453,7 +472,7 @@ static void test_server_values (void)
 	TEST_ASSERT (Movelevel_ServerStart ("move/v.wasm") == Movelevel_Server);
 	memset (values, 0, sizeof(values));
 	values[0] = 42;
-	Movelevel_ServerPlayer (true, values);
+	Movelevel_ServerPlayer (true, values, NULL);
 	TEST_CHECK (pm_snap_nearest);
 	pm = Player ();
 	Movelevel_Server (&pm);
@@ -462,14 +481,14 @@ static void test_server_values (void)
 	pm = Player ();
 	Movelevel_Server (&pm);
 	TEST_CHECK (pm.s.pm_time == 43);
-	Movelevel_ServerPlayer (false, NULL);
+	Movelevel_ServerPlayer (false, NULL, NULL);
 	TEST_CHECK (!pm_snap_nearest);
 	pm = Player ();
 	Movelevel_Server (&pm);
 	TEST_CHECK (pm.s.pm_time == 0);
 
 	// bound, then the game stops with no second call, and a new one starts: its steps read zeros
-	Movelevel_ServerPlayer (true, values);
+	Movelevel_ServerPlayer (true, values, NULL);
 	Movelevel_ServerStop ();
 	TEST_CHECK (!pm_snap_nearest);
 	TEST_ASSERT (Movelevel_ServerStart ("move/v.wasm") == Movelevel_Server);
@@ -479,34 +498,42 @@ static void test_server_values (void)
 	Reset ();
 }
 
-// the local client's protocol 32 frame takes the values the server kept with the last frame it sent; a remote
-// connection, a new connection and a game's start read zeros
-static void test_local_values (void)
+// the local client's protocol 32 frame takes the values and state words the server kept with the last frame it sent; a
+// remote connection, a new connection and a game's start or end read zeros
+static void test_local_records (void)
 {
 	int		sent[PM_NUM_VALUES], got[PM_NUM_VALUES];
+	int		sentstate[PM_STATE_WORDS], gotstate[PM_STATE_WORDS];
 	int		i;
 
 	Reset ();
 	for (i = 0; i < PM_NUM_VALUES; i++)
 		sent[i] = -i - 1;
+	for (i = 0; i < PM_STATE_WORDS; i++)
+		sentstate[i] = i + 1;
 	Movelevel_ClientLocal (true);
-	Movelevel_ServerLocalValues (sent);
+	Movelevel_ServerLocalRecords (sent, sentstate);
 	memset (got, 0x55, sizeof(got));
-	Movelevel_ClientLocalValues (got);
-	TEST_CHECK (!memcmp (got, sent, sizeof(got)));
+	memset (gotstate, 0x55, sizeof(gotstate));
+	Movelevel_ClientLocalRecords (got, gotstate);
+	TEST_CHECK (!memcmp (got, sent, sizeof(got)) && !memcmp (gotstate, sentstate, sizeof(gotstate)));
 
 	Movelevel_ClientLocal (true);					// a new connection
-	Movelevel_ClientLocalValues (got);
-	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1]);
-	Movelevel_ServerLocalValues (sent);
+	Movelevel_ClientLocalRecords (got, gotstate);
+	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1] && !gotstate[0] && !gotstate[PM_STATE_WORDS - 1]);
+	Movelevel_ServerLocalRecords (sent, sentstate);
 	Movelevel_ServerStart ("");						// a game's start
-	Movelevel_ClientLocalValues (got);
-	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1]);
-	Movelevel_ServerLocalValues (sent);
+	Movelevel_ClientLocalRecords (got, gotstate);
+	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1] && !gotstate[0] && !gotstate[PM_STATE_WORDS - 1]);
+	Movelevel_ServerLocalRecords (sent, sentstate);
+	Movelevel_ServerStop ();						// a game's end
+	Movelevel_ClientLocalRecords (got, gotstate);
+	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1] && !gotstate[0] && !gotstate[PM_STATE_WORDS - 1]);
+	Movelevel_ServerLocalRecords (sent, sentstate);
 	Movelevel_ClientLocal (false);
-	Movelevel_ServerLocalValues (sent);
-	Movelevel_ClientLocalValues (got);
-	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1]);
+	Movelevel_ServerLocalRecords (sent, sentstate);
+	Movelevel_ClientLocalRecords (got, gotstate);
+	TEST_CHECK (!got[0] && !got[PM_NUM_VALUES - 1] && !gotstate[0] && !gotstate[PM_STATE_WORDS - 1]);
 	Reset ();
 }
 
@@ -558,7 +585,7 @@ static void test_select_refused (void)
 		TEST_MSG ("case %d: %s", (int)i, fake_log);
 
 		Movelevel_ClientClear ();
-		TEST_CHECK (Movelevel_Client (true) == PM_Step);
+		TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	}
 	Reset ();
 }
@@ -570,10 +597,10 @@ static void test_select_pmove (void)
 
 	Reset ();
 	Movelevel_ClientLocal (true);
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	Movelevel_ClientSelect ("kp.other", NULL, 0, true, why, sizeof(why));
 	TEST_CHECK (Movelevel_ClientSelect (MOVELEVEL_PMOVE, NULL, 0, false, why, sizeof(why)));
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	fake_log[0] = 0;
 	TEST_CHECK (Movelevel_ClientSelect (MOVELEVEL_PMOVE, NULL, 0, true, why, sizeof(why)));
 	TEST_CHECK (fake_log[0] == 0);
@@ -595,15 +622,15 @@ static void test_select_module (void)
 	FakeFS_Add (path, m.data, m.length, true);
 	TEST_CHECK (Movelevel_ClientSelect (MOVELEVEL_MODULE, m.hash, SHA256_BYTES, true, why, sizeof(why)));
 	move = Movelevel_Client (true);
-	TEST_ASSERT (move != NULL && move != PM_Step);
+	TEST_ASSERT (move != NULL && !Is_Native (move));
 	TEST_CHECK (strstr (fake_log, "move.module side=client") != NULL && strstr (fake_log, "result=loaded") != NULL);
 	pm = Player ();
 	memset (&step, 0, sizeof(step));
-	move (&pm, &step);
+	move (&pm, &step, NULL);
 	TEST_CHECK (pm.viewheight == MODULE_VIEWHEIGHT);
 
 	Movelevel_ClientClear ();
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	TEST_CHECK (fake_zone_blocks == 0);
 	Reset ();
 }
@@ -619,8 +646,232 @@ static void test_local_lets_go (void)
 	FakeFS_Add (path, m.data, m.length, true);
 	TEST_ASSERT (Movelevel_ClientSelect (MOVELEVEL_MODULE, m.hash, SHA256_BYTES, true, why, sizeof(why)));
 	Movelevel_ClientLocal (false);
-	TEST_CHECK (Movelevel_Client (true) == PM_Step);
+	TEST_CHECK (Is_Native (Movelevel_Client (true)));
 	TEST_CHECK (fake_zone_blocks == 0);
+	Reset ();
+}
+
+// ---- declared modes and the state record ----
+
+#define WORD_ONE	0x3F800000		// 1.0f, 2.0f and 3.0f as state words: float words are written and compared as bits
+#define WORD_TWO	0x40000000
+#define WORD_THREE	0x40400000
+#define WORD_NAN	0x7FC00000
+
+// the declaring test module of variant (movedecl.h: modes 16 and 17, a float word and an integer word) on the server
+static void Decl_Start (int variant)
+{
+	kpm_decl_t	d;
+	byte		data[MOVEDECL_MAX];
+	int			length;
+
+	Movedecl_Default (&d);
+	length = Movedecl_Make (data, &d, variant);
+	FakeFS_Add ("move/d.wasm", data, length, false);
+	TEST_ASSERT (Movelevel_ServerStart ("move/d.wasm") == Movelevel_Server);
+}
+
+// a record of mode with its first two words
+static pmstate_t Record (int mode, int word0, int word1)
+{
+	pmstate_t	state;
+
+	memset (&state, 0, sizeof(state));
+	state.mode = mode;
+	state.words[0] = word0;
+	state.words[1] = word1;
+	return state;
+}
+
+// the same results of two steps, every output of pmove_t and pmstep_t, member by member
+static int Same_Output (pmove_t *a, pmstep_t *sa, pmove_t *b, pmstep_t *sb)
+{
+	return Same_Step (a, b) && !memcmp (a->touchents, b->touchents, sizeof(a->touchents))
+		&& a->watertype == b->watertype && a->waterlevel == b->waterlevel && a->footsteptype == b->footsteptype
+		&& a->wall_collision == b->wall_collision && sa->snap_nearest == sb->snap_nearest && sa->wide == sb->wide
+		&& VectorCompare (sa->vehicle_vec, sb->vehicle_vec) && !memcmp (sa->values, sb->values, sizeof(sa->values));
+}
+
+// the player, in movement type pm_type
+static pmove_t Player_In (int pm_type)
+{
+	pmove_t	pm = Player ();
+
+	PM_SetType (&pm.s, pm_type);
+	return pm;
+}
+
+// a declared mode runs the module; PM_NORMAL and an undeclared 20 give PM_Step's results, through the server's and the
+// client's step, with their record made theirs (zeros) and not counted
+static void test_dispatch (void)
+{
+	static const int	native[] = { PM_NORMAL, 20 };
+	pmstepfn_t			steps[2];
+	pmove_t				a, b;
+	pmstep_t			sa, sb;
+	pmstate_t			state;
+	int					i, j;
+
+	Reset ();
+	Decl_Start (MOVEDECL_COUNTER);
+	Movelevel_ClientLocal (true);
+	steps[0] = Movelevel_ServerStep;
+	steps[1] = Movelevel_Client (true);
+	for (i = 0; i < 2; i++)
+	{
+		a = Player_In (16);
+		memset (&sa, 0, sizeof(sa));
+		state = Record (0, 0, 0);
+		steps[i] (&a, &sa, &state);
+		TEST_CASE_ ("side %d, mode 16", i);
+		TEST_CHECK (a.viewheight == MODULE_VIEWHEIGHT && a.s.origin[0] == 80 && a.s.pm_type == 16);
+		TEST_CHECK (state.mode == 16 && state.words[0] == WORD_ONE && state.words[1] == 1);
+		for (j = 0; j < 2; j++)
+		{
+			a = b = Player_In (native[j]);
+			memset (&sa, 0, sizeof(sa));
+			sb = sa;
+			state = Record (16, WORD_TWO, 40);
+			steps[i] (&a, &sa, &state);
+			PM_Step (&b, &sb);
+			TEST_CASE_ ("side %d, pm_type %d", i, native[j]);
+			TEST_CHECK (Same_Output (&a, &sa, &b, &sb) && a.s.origin[2] != 200);
+			TEST_CHECK (state.mode == native[j] && !state.words[0] && !state.words[1]);
+		}
+	}
+	Reset ();
+}
+
+// the owner rule: the words a step of a type reads are the record's for its own type, zeros for another, and the record
+// read is not changed; a step of mode 16 reads a mode 17 record as zeros, on the server and in the local client's
+// prediction, and its own mode's record as it is
+static void test_owner_rule (void)
+{
+	pmstate_t	state, before;
+	int			words[PM_STATE_WORDS];
+	pmstepfn_t	steps[2];
+	pmove_t		pm;
+	pmstep_t	step;
+	int			i;
+
+	Reset ();
+	state = Record (16, WORD_TWO, 40);
+	state.words[PM_STATE_WORDS - 1] = 9;
+	before = state;
+	Movelevel_StateWords (&state, 16, words);
+	TEST_CHECK (!memcmp (words, state.words, sizeof(words)) && !memcmp (&state, &before, sizeof(state)));
+	Movelevel_StateWords (&state, 17, words);
+	TEST_CHECK (!words[0] && !words[1] && !words[PM_STATE_WORDS - 1] && !memcmp (&state, &before, sizeof(state)));
+
+	Decl_Start (MOVEDECL_COUNTER);
+	Movelevel_ClientLocal (true);
+	steps[0] = Movelevel_ServerStep;
+	steps[1] = Movelevel_Client (true);
+	for (i = 0; i < 2; i++)
+	{
+		TEST_CASE_ ("side %d", i);
+		pm = Player_In (16);
+		memset (&step, 0, sizeof(step));
+		state = Record (17, WORD_TWO, 40);
+		steps[i] (&pm, &step, &state);
+		TEST_CHECK (state.mode == 16 && state.words[0] == WORD_ONE && state.words[1] == 1);
+		state = Record (16, WORD_TWO, 40);
+		steps[i] (&pm, &step, &state);
+		TEST_CHECK (state.mode == 16 && state.words[0] == WORD_THREE && state.words[1] == 41);
+	}
+	Reset ();
+}
+
+// a step the module refuses (a NaN written into a float word) holds the player, and leaves the record as the step found
+// it: as it was for the step's own mode, zeros of the step's mode after another's; on the server and the local client
+static void test_failed_step_record (void)
+{
+	pmstepfn_t	steps[2];
+	pmove_t		pm, before;
+	pmstep_t	step;
+	pmstate_t	state;
+	int			i;
+
+	Reset ();
+	Decl_Start (MOVEDECL_NAN);
+	Movelevel_ClientLocal (true);
+	steps[0] = Movelevel_ServerStep;
+	steps[1] = Movelevel_Client (true);
+	for (i = 0; i < 2; i++)
+	{
+		TEST_CASE_ ("side %d", i);
+		pm = Player_In (16);
+		memset (&step, 0, sizeof(step));
+		before = pm;
+		state = Record (16, WORD_TWO, 40);
+		steps[i] (&pm, &step, &state);
+		TEST_CHECK (Same_State (&pm.s, &before.s));
+		TEST_CHECK (state.mode == 16 && state.words[0] == WORD_TWO && state.words[1] == 40);
+		state = Record (17, WORD_TWO, 40);
+		steps[i] (&pm, &step, &state);
+		TEST_CHECK (state.mode == 16 && !state.words[0] && !state.words[1]);
+	}
+	TEST_CHECK (strstr (fake_log, "a step failed on the server") != NULL);
+	Reset ();
+}
+
+// gi.Pmove between Movelevel_ServerPlayer with a record and (false, NULL, NULL) steps that record; one outside it keeps
+// nothing; a stop lets the binding go, so a step of the next game keeps nothing either
+static void test_binding_state (void)
+{
+	pmstate_t	state;
+	pmove_t		pm;
+
+	Reset ();
+	Decl_Start (MOVEDECL_COUNTER);
+	state = Record (0, 0, 0);
+	Movelevel_ServerPlayer (false, NULL, &state);
+	pm = Player_In (16);
+	Movelevel_Server (&pm);
+	Movelevel_Server (&pm);
+	TEST_CHECK (state.mode == 16 && state.words[0] == WORD_TWO && state.words[1] == 2);
+	Movelevel_ServerPlayer (false, NULL, NULL);
+	pm.viewheight = 0;
+	Movelevel_Server (&pm);
+	TEST_CHECK (pm.viewheight == MODULE_VIEWHEIGHT && state.words[0] == WORD_TWO && state.words[1] == 2);
+
+	// bound, then the game stops with no second call, and a new one starts
+	Movelevel_ServerPlayer (false, NULL, &state);
+	Movelevel_ServerStop ();
+	TEST_ASSERT (Movelevel_ServerStart ("move/d.wasm") == Movelevel_Server);
+	pm.viewheight = 0;
+	Movelevel_Server (&pm);
+	TEST_CHECK (pm.viewheight == MODULE_VIEWHEIGHT && state.words[0] == WORD_TWO && state.words[1] == 2);
+	Reset ();
+}
+
+// what the server's module declares: nothing without one; a version 1 module, 16 values and no words, whose record no
+// word of refuses; the declaring module, its counts, and its float word refused when it is not finite
+static void test_server_records (void)
+{
+	testmodule_t	m = Module_Copy ();
+	int				values, words, record[PM_STATE_WORDS];
+
+	Reset ();
+	memset (record, 0, sizeof(record));
+	record[0] = WORD_NAN;
+	TEST_CHECK (!Movelevel_ServerRecords (&values, &words) && values == 0 && words == 0);
+	TEST_CHECK (Movelevel_ServerStateRefused (record) == -1 && !Movelevel_ServerDeclares ());
+
+	FakeFS_Add ("move/m.wasm", m.data, m.length, false);
+	TEST_ASSERT (Movelevel_ServerStart ("move/m.wasm") == Movelevel_Server);
+	TEST_CHECK (Movelevel_ServerRecords (&values, &words) && values == PM_NUM_VALUES && words == 0);
+	TEST_CHECK (Movelevel_ServerStateRefused (record) == -1 && !Movelevel_ServerDeclares ());
+
+	Decl_Start (MOVEDECL_COUNTER);
+	TEST_CHECK (Movelevel_ServerRecords (&values, &words) && values == 2 && words == 2);
+	TEST_CHECK (Movelevel_ServerStateRefused (record) == 0 && Movelevel_ServerDeclares ());
+	record[0] = WORD_ONE;
+	record[1] = WORD_NAN;
+	TEST_CHECK (Movelevel_ServerStateRefused (record) == -1);
+
+	Movelevel_ServerStop ();
+	TEST_CHECK (!Movelevel_ServerRecords (&values, &words) && values == 0 && words == 0 && !Movelevel_ServerDeclares ());
 	Reset ();
 }
 
@@ -632,10 +883,15 @@ TEST_LIST = {
 	{ "failed_step", test_failed_step },
 	{ "wide_step", test_wide_step },
 	{ "server_values", test_server_values },
-	{ "local_values", test_local_values },
+	{ "local_records", test_local_records },
 	{ "select_refused", test_select_refused },
 	{ "select_pmove", test_select_pmove },
 	{ "select_module", test_select_module },
 	{ "local_lets_go", test_local_lets_go },
+	{ "dispatch", test_dispatch },
+	{ "owner_rule", test_owner_rule },
+	{ "failed_step_record", test_failed_step_record },
+	{ "binding_state", test_binding_state },
+	{ "server_records", test_server_records },
 	{ NULL, NULL }
 };

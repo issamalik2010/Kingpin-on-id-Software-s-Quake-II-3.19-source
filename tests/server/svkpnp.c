@@ -64,12 +64,13 @@ See the GNU General Public License for more details.
  * nothing until MS milliseconds after the server's answer, so it is connected but has not said hello) and word=TEXT
  * (its connect request carries TEXT as its connect word, which the library's client would not write) show what the
  * server does with a client that asks for little, says nothing, sends what protocol 32 sends or asks in a way the
- * library's client does not. The option movecode offers the extensions the engine's client offers with movement modules
- * on (Netkpnp_Extensions); the option wide offers only the extension of wide movement, KP_DRAFT_MOVE_WIDE_1, which the
- * engine's client offers with them off, as a client that can play a wide level. The option lab states the limits of
- * libkpnp's lab clients (a rate of 1,000,000 bytes a second and at most 4 parts to a snapshot) in place of the engine's
- * (25000 and 32). The option stepbacks=N counts what the hold-back does to the entities the client sees, with the
- * entities 1 to N the players:
+ * library's client does not. The option movecode offers the two extensions a client built before the declaring
+ * movement modules offers with movement modules on (Netkpnp_Extensions), and with the option modes also the third,
+ * KP_DRAFT_MOVE_MODES_1, which the engine's client offers now; the option wide offers only the extension of wide
+ * movement, KP_DRAFT_MOVE_WIDE_1, which the engine's client offers with them off, as a client that can play a wide
+ * level. The option lab states the limits of libkpnp's lab clients (a rate of 1,000,000 bytes a second and at most 4
+ * parts to a snapshot) in place of the engine's (25000 and 32). The option stepbacks=N counts what the hold-back does
+ * to the entities the client sees, with the entities 1 to N the players:
  *
  *   stepback e= dist= snaps= player= at=        an entity a snapshot showed with the row its base had, after the
  *                                               snapshot before showed it with another: on screen it jumps back by dist
@@ -133,6 +134,7 @@ typedef struct
 	qboolean	damage;			// it damages a held part before it gives it back for a resume
 	qboolean	lab;			// it states the limits of libkpnp's lab clients, not the engine's
 	qboolean	movecode;		// it offers the extensions of the engine's client with movement modules on
+	qboolean	modes;			// with movecode, it offers the declaring movement modules' extension too
 	qboolean	wide;			// it offers only the extension of wide movement, KP_DRAFT_MOVE_WIDE_1
 	int			players;		// it counts step-backs and gaps (the option stepbacks=N), the entities 1 to this the players
 } skopt_t;
@@ -213,7 +215,7 @@ typedef struct
 	byte			models[MAX_MODELS], sounds[MAX_SOUNDS];	// the entries of kp.models and kp.sounds it was sent
 	byte			seen[SK_ENTITIES];
 	msgk_player_t	player;
-	msgk_entity_t	*rows;
+	msgk_row_t		*rows;
 	kpnp_entity		*ents;
 	kpnp_class_id	*class_of;
 	size_t			capacity;
@@ -230,8 +232,6 @@ typedef struct
 	byte			move_id[SK_MOVE_ID];	// the identity of the level's movement, move_idlen bytes (0: the engine's own)
 	int				move_idlen;
 } skc_t;
-
-_Static_assert (sizeof(msgk_player_t) <= sizeof(msgk_entity_t), "the player's row is read into an entity's");
 
 static skc_t	sk[SVCLIENT_MAX + 1];
 static skopt_t	options[SVCLIENT_MAX + 1];		// kept when a client starts again
@@ -360,6 +360,8 @@ qboolean Svkpnp_Option (int number, const char *option)
 		o->lab = true;
 	else if (!strcmp (option, "movecode"))
 		o->movecode = true;
+	else if (!strcmp (option, "modes"))
+		o->modes = true;
 	else if (!strcmp (option, "wide"))
 		o->wide = true;
 	else if (!strncmp (option, "stepbacks=", 10) && Count (option + 10, SK_ENTITIES, &v))
@@ -427,7 +429,7 @@ static qboolean Create (int number)
 	cfg.versions = &version;
 	cfg.version_count = 1;
 	if (k->opt.movecode || k->opt.wide)
-		cfg.ext = Netkpnp_Extensions (k->opt.movecode, &cfg.ext_count);
+		cfg.ext = Netkpnp_Extensions (k->opt.movecode, k->opt.modes, &cfg.ext_count);
 	if (kpnp_client_create (&cfg, &k->client) != KPNP_OK)
 		return false;
 	binds = MSG_KpnpBinds (&count);
@@ -562,7 +564,7 @@ static void SnapshotLine (skc_t *k, const kpnp_client_event *ev, const kpnp_rows
 			Fault (k, "entity number or class");
 			continue;
 		}
-		memcpy (&row, (const byte *)k->rows + i * sizeof(msgk_entity_t), sizeof(row));
+		row = k->rows[i].entity;
 		now_seen[number] = 1;
 		if (row.s.modelindex > 0 && row.s.modelindex < MAX_MODELS && row.s.modelindex != 255 && !k->models[row.s.modelindex])
 			Logf (k, "fault model e=%u m=%d has no entry of kp.models", number, row.s.modelindex);
@@ -627,7 +629,7 @@ static void CountFill (skc_t *k, sksnap_t *now, unsigned long long number, const
 		e = k->ents[i].v;
 		if (e == 0 || e >= SK_ENTITIES || k->class_of[i].v != MSGK_ENTITY)
 			continue;
-		memcpy (&row, (const byte *)k->rows + i * sizeof(row), sizeof(row));
+		row = k->rows[i].entity;
 		now->present[e] = 1;
 		now->hash[e] = RowHash (&row);
 		memcpy (now->origin[e], row.s.origin, sizeof(now->origin[e]));
@@ -770,14 +772,14 @@ static void SnapshotEvent (skc_t *k, const kpnp_client_event *ev)
 	{
 		FreeRows (k);
 		k->capacity = n;
-		k->rows = calloc (n ? n : 1, sizeof(msgk_entity_t));
+		k->rows = calloc (n ? n : 1, sizeof(msgk_row_t));
 		k->ents = calloc (n ? n : 1, sizeof(kpnp_entity));
 		k->class_of = calloc (n ? n : 1, sizeof(kpnp_class_id));
 		if (!k->rows || !k->ents || !k->class_of)
 			Sys_Error ("svkpnp: out of memory");
 	}
 	else
-		memset (k->rows, 0, n * sizeof(msgk_entity_t));
+		memset (k->rows, 0, n * sizeof(msgk_row_t));
 	memset (&k->player, 0, sizeof(k->player));
 	memset (&out, 0, sizeof(out));
 	out.size = sizeof(out);
@@ -785,7 +787,7 @@ static void SnapshotEvent (skc_t *k, const kpnp_client_event *ev)
 	out.entities = k->ents;
 	out.class_of = k->class_of;
 	out.rows = k->rows;
-	out.row_stride = sizeof(msgk_entity_t);
+	out.row_stride = sizeof(msgk_row_t);
 	out.capacity = n;
 	r = kpnp_client_snapshot_read (k->client, ev->u.snapshot.number, &out);
 	if (r != KPNP_OK)
